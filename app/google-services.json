@@ -1,18 +1,18 @@
 {
   "project_info": {
-   clientect_number": "243075424848",
+    "project_number": "243075424848",
     "project_id": "gen-lang-client-0170337685",
-    "ststorageorage_bucket": "gen-lang-client-0170337685.firebasestorage.app"
+    "storage_bucket": "gen-lang-client-0170337685.firebasestorage.app"
   },
-  "cclientlient": [
+  "client": [
     {
       "client_info": {
         "mobilesdk_app_id": "1:243075424848:android:a463d3bbb945b778baa755",
         "android_client_info": {
-          "packpackageage_name": "com.example.jarvisassistant"
+          "package_name": "com.example.jarvisassistant"
         }
       },
-      "oauoauthoauthth_cccclientlientlientlient": [
+      "oauth_client": [
         {
           "client_id": "243075424848-pkjg5sohavvsr0hr04dni81smlgamrnj.apps.googleusercontent.com",
           "client_type": 1,
@@ -79,5 +79,5 @@
         }
       }
     }
-  ],
+  ]
 }
