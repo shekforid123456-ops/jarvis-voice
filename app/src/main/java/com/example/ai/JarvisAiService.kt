@@ -369,20 +369,58 @@ class JarvisAiService(private val context: Context) {
     private suspend fun runWithFallback(input: Content): String {
         return try {
             collectStreamWithTimeout(primaryModel, input, timeoutMs = 25_000L)
-        } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "Primary model timed out at 25s, falling back to gemini-3.5-flash-lite", e)
-            try {
-                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 25_000L)
-            } catch (fallbackEx: TimeoutCancellationException) {
-                Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
-                throw fallbackEx
-            }
         } catch (e: CancellationException) {
-            throw e
+            if (e is TimeoutCancellationException) {
+                Log.w(TAG, "Primary model timed out at 25s, falling back to gemini-3.5-flash-lite", e)
+                runFallbackModel(input)
+            } else {
+                throw e
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini generation failed", e)
-            throw e
+            if (isQuotaOrTransientError(e)) {
+                Log.w(TAG, "Primary model hit quota/transient limit, falling back to gemini-3.5-flash-lite", e)
+                runFallbackModel(input)
+            } else {
+                Log.e(TAG, "Gemini generation failed", e)
+                throw e
+            }
         }
+    }
+
+    private suspend fun runFallbackModel(input: Content): String {
+        return try {
+            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 25_000L)
+        } catch (fallbackEx: TimeoutCancellationException) {
+            Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
+            throw fallbackEx
+        } catch (fallbackEx: CancellationException) {
+            throw fallbackEx
+        } catch (fallbackEx: Exception) {
+            Log.e(TAG, "Fallback model failed", fallbackEx)
+            if (isQuotaOrTransientError(fallbackEx)) {
+                throw IllegalStateException(
+                    "এপিআই ফ্রি লিমিট আপাতত পূর্ণ হয়েছে। কয়েক মিনিট পর আবার চেষ্টা করুন।",
+                    fallbackEx
+                )
+            }
+            throw fallbackEx
+        }
+    }
+
+    private fun isQuotaOrTransientError(error: Throwable): Boolean {
+        val msg = generateSequence(error) { it.cause }
+            .mapNotNull { "${it::class.java.simpleName} ${it.message.orEmpty()}" }
+            .joinToString(" ")
+            .lowercase(Locale.US)
+        return msg.contains("quota") ||
+            msg.contains("rate-limit") ||
+            msg.contains("rate limit") ||
+            msg.contains("429") ||
+            msg.contains("resource_exhausted") ||
+            msg.contains("resource exhausted") ||
+            msg.contains("exceeded") ||
+            msg.contains("overloaded") ||
+            msg.contains("unavailable")
     }
 
     private suspend fun collectStreamWithTimeout(
