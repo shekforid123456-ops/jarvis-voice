@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +20,8 @@ data class JarvisPreferences(
     val speakReplies: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val alwaysOnBackground: Boolean = true,
-    val voiceName: String = "Orus"
+    val voiceName: String = "Orus",
+    val speechSpeed: Float = 1.0f
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -32,6 +34,7 @@ class UserPreferencesRepository(private val context: Context) {
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
         val VOICE_NAME = stringPreferencesKey("voice_name")
+        val SPEECH_SPEED = floatPreferencesKey("speech_speed")
     }
 
     val preferencesFlow: Flow<JarvisPreferences> = context.dataStore.data.map { prefs ->
@@ -42,7 +45,8 @@ class UserPreferencesRepository(private val context: Context) {
             speakReplies = prefs[Keys.SPEAK_REPLIES] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             alwaysOnBackground = prefs[Keys.ALWAYS_ON_BACKGROUND] ?: true,
-            voiceName = prefs[Keys.VOICE_NAME] ?: "Orus"
+            voiceName = prefs[Keys.VOICE_NAME] ?: "Orus",
+            speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f)
         )
     }
 
@@ -85,6 +89,12 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setVoiceName(voiceName: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.VOICE_NAME] = voiceName
+        }
+    }
+
+    suspend fun setSpeechSpeed(speed: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SPEECH_SPEED] = speed.coerceIn(0.8f, 1.3f)
         }
     }
 }

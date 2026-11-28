@@ -33,5 +33,7 @@ data class JarvisUiState(
     val isWakeWordListening: Boolean = false,
     val isAlwaysOnServiceActive: Boolean = false,
     val prefillDraftText: String? = null,
+    val pendingAttachmentUri: String? = null,
+    val suggestedFollowUps: List<String> = emptyList(),
     val errorMessage: String? = null
 )

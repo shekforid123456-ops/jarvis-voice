@@ -69,6 +69,8 @@ class VoicePipeline(private val context: Context) {
     private var currentLocaleTag = "bn-BD"
     private var recognitionLocaleOverride: String? = null
     private var currentVoiceName = "Orus"
+    @Volatile
+    private var currentSpeechRate = 1.0f
 
     private val ttsModelsByVoice = mutableMapOf<String, GenerativeModel>()
     @Volatile
@@ -203,6 +205,14 @@ class VoicePipeline(private val context: Context) {
         }
     }
 
+    fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.8f, 1.3f)
+        currentSpeechRate = clamped
+        if (ttsReady) {
+            tts?.setSpeechRate(clamped)
+        }
+    }
+
     private fun applySystemTtsLocale(localeTag: String) {
         val engine = tts ?: return
         val wantFemale = isFemaleVoice(currentVoiceName)
@@ -252,7 +262,7 @@ class VoicePipeline(private val context: Context) {
             _isBengaliVoiceReady.value = true
         }
         engine.setPitch(if (wantFemale) 1.08f else 0.94f)
-        engine.setSpeechRate(1.0f)
+        engine.setSpeechRate(currentSpeechRate)
     }
 
     private fun voiceMatchesGender(systemVoiceName: String, wantFemale: Boolean): Boolean {
@@ -833,6 +843,12 @@ class VoicePipeline(private val context: Context) {
                                 if (track == null) {
                                     sampleRate = parseSampleRate(part.mimeType) ?: TTS_SAMPLE_RATE
                                     val newTrack = createStreamingAudioTrack(sampleRate)
+                                    val speed = currentSpeechRate.coerceIn(0.8f, 1.3f)
+                                    if (speed != 1.0f) {
+                                        runCatching {
+                                            newTrack.playbackParams = newTrack.playbackParams.setSpeed(speed)
+                                        }
+                                    }
                                     track = newTrack
                                     activeAudioTrack = newTrack
                                     newTrack.play()
@@ -860,7 +876,8 @@ class VoicePipeline(private val context: Context) {
                 val currentTrack = track
                 if (receivedAnyAudio && currentTrack != null) {
                     runCatching { currentTrack.stop() }
-                    val expectedDurationMs = (totalFramesWritten * 1000L) / max(sampleRate, 8000)
+                    val speedFactor = currentSpeechRate.coerceIn(0.8f, 1.3f)
+                    val expectedDurationMs = ((totalFramesWritten * 1000L) / max(sampleRate, 8000) / speedFactor).toLong()
                     val waitDeadline = System.currentTimeMillis() + expectedDurationMs + 600L
                     while (isActive && System.currentTimeMillis() < waitDeadline) {
                         val head = runCatching { currentTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL }

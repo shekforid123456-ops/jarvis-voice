@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
@@ -8,6 +9,7 @@ import com.example.actions.DeviceActionType
 import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.InboxEventEntity
 import com.example.data.local.MemoryCategory
+import com.example.service.NotificationReplyStore
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -51,7 +53,8 @@ data class JarvisStructuredDecision(
     val actionSummary: String,
     val expectsFollowUp: Boolean,
     val memoryUpdates: List<LearnedMemoryUpdate> = emptyList(),
-    val memoryToForget: String = ""
+    val memoryToForget: String = "",
+    val suggestedFollowUps: List<String> = emptyList()
 )
 
 data class PendingConfirmationContext(
@@ -92,10 +95,10 @@ class JarvisAiService(private val context: Context) {
                 description = "Comma-separated numeric IDs of inbox items to read or summarize, or empty string."
             ),
             "actionType" to Schema.string(
-                description = "One of: NONE, OPEN_APP, SEARCH_IN_APP, SEARCH_GALLERY_PHOTOS, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE."
+                description = "One of: NONE, OPEN_APP, SEARCH_IN_APP, SEARCH_GALLERY_PHOTOS, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SEND_MESSENGER_MESSAGE, SEND_IMO_MESSAGE, REPLY_TO_NOTIFICATION, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE, VOLUME_UP, VOLUME_DOWN, MUTE_MEDIA, OPEN_CAMERA."
             ),
             "actionParam" to Schema.string(
-                description = "Action argument: appName (OPEN_APP), appName|query (SEARCH_IN_APP), photoQuery (SEARCH_GALLERY_PHOTOS), HH:mm (SET_ALARM), seconds (SET_TIMER), title|desc (ADD_CALENDAR_EVENT), phone/name (DIAL_CALL), recipient|body (COMPOSE_SMS or SEND_WHATSAPP_MESSAGE), text (SHARE_TEXT/COPY_TO_CLIPBOARD), query (WEB_SEARCH/YOUTUBE_SEARCH/OPEN_NAVIGATION), or settings section."
+                description = "Action argument: appName (OPEN_APP), appName|query (SEARCH_IN_APP), photoQuery (SEARCH_GALLERY_PHOTOS), HH:mm (SET_ALARM), seconds (SET_TIMER), title|desc (ADD_CALENDAR_EVENT), phone/name (DIAL_CALL), recipient|body (COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SEND_MESSENGER_MESSAGE, SEND_IMO_MESSAGE), platformOrEmpty|senderOrLatest|replyBody (REPLY_TO_NOTIFICATION), text (SHARE_TEXT/COPY_TO_CLIPBOARD), query (WEB_SEARCH/YOUTUBE_SEARCH/OPEN_NAVIGATION), 'video' or empty (OPEN_CAMERA), or settings section."
             ),
             "actionSummary" to Schema.string(
                 description = "Short human-readable summary of the proposed action."
@@ -108,6 +111,9 @@ class JarvisAiService(private val context: Context) {
             ),
             "memoryToForget" to Schema.string(
                 description = "Optional text snippet to forget if user asked, else empty."
+            ),
+            "suggestedFollowUpsPipe" to Schema.string(
+                description = "Optional pipe-separated '|' list of 2 ultra-short follow-up prompts in the user's language (max 4 words each, e.g. 'হোয়াটসঅ্যাপে পাঠাও|কপি করে রাখো'), or empty string."
             )
         ),
         optionalProperties = listOf(
@@ -116,7 +122,8 @@ class JarvisAiService(private val context: Context) {
             "actionParam",
             "actionSummary",
             "memoryToSave",
-            "memoryToForget"
+            "memoryToForget",
+            "suggestedFollowUpsPipe"
         )
     )
 
@@ -141,9 +148,12 @@ class JarvisAiService(private val context: Context) {
             You are Jarvis, an ultra-fast, warm, highly intelligent Bengali & English AI personal assistant on Android. Always address the user as "বস" (Boss) in Bengali or "Boss" in English unless a saved memory sets another title.
 
             RULES:
-            1. FULL AI INTELLIGENCE & FAST CONCISE ANSWERS:
-               - Handle any general question: science, history, health tips, coding, math, brainstorming, translation, drafting messages/emails, explaining ideas, or daily advice accurately and concisely (2-4 crisp sentences for voice unless user asks for detail).
+            1. FULL AI INTELLIGENCE, VISION & DAILY BRIEFING:
+               - Solve general knowledge, math/currency conversions, coding, translation (Bangla<->English<->Arabic/Hindi), email/caption/application drafting, health/study/business planning, and daily advice clearly in 2-4 crisp sentences (unless asked for more detail).
+               - VISION / PHOTO ANALYSIS: When an image is attached, examine it carefully—read Bengali/English text (OCR), translate signs/menus/documents, summarize receipts/prescriptions, explain objects/diagrams, or solve homework/math shown in the image accurately.
+               - On "গুড মর্নিং", "আজকের আপডেট", "আজকের রিমাইন্ডার কী?", "daily briefing": give a concise executive summary using time, battery, saved REMINDER_NOTE items in MEMORIES, and unread INBOX count (names only).
                - Use RECENT_CHAT_3DAYS + MEMORIES to resolve pronouns ("ওকে", "সেটা", "আগেরটা") naturally.
+               - SUGGESTED FOLLOW-UPS: Put 2 helpful 2-4 word next-step suggestions in suggestedFollowUpsPipe separated by '|' (e.g., "ইংরেজিতে অনুবাদ করো|হোয়াটসঅ্যাপে শেয়ার করো"), or leave empty for pure wake greeting.
             2. MEMORY & SELF-IMPROVEMENT:
                - Follow all CORRECTION_RULE entries in MEMORIES strictly.
                - Personal facts -> memoryToSave = "USER_FACT|<fact>".
@@ -152,11 +162,24 @@ class JarvisAiService(private val context: Context) {
             3. ASK BEFORE READING CALLS & MESSAGES:
                - On "কী খবর?", "কিছু এসেছে?", "কে ফোন দিয়েছে?": summarize WHO called/messaged (names & counts only, NOT body) and ask "আমি কি পড়ে শোনাবো?" with intentType = "BRIEFING_ASK_CONFIRM", targetItemIdsCsv = IDs, expectsFollowUp = true.
                - Only read full text on confirmation: intentType = "READ_ITEMS" with requested IDs.
-            4. DEVICE ACTIONS, APP OPENING & IN-APP SEARCH:
-               - Gallery / Photos style or keyword search ("গ্যালারি খুঁজে ... ছবি বের করে দাও"): use SEARCH_GALLERY_PHOTOS with actionParam = "<search query>".
-               - Search inside another app ("Play Store/Spotify/Maps/Chrome/... ওপেন করে ... খুঁজো"): use SEARCH_IN_APP with actionParam = "<appName>|<query>" (use YOUTUBE_SEARCH for YouTube, WEB_SEARCH for Google web search, OPEN_NAVIGATION for Maps).
-               - Open WhatsApp to send/draft a specific SMS/message ("whatsapp ওপেন করে ... এসএমএস পাঠাও"): use SEND_WHATSAPP_MESSAGE with actionParam = "<recipientNameOrEmpty>|<messageBody>".
-               - Read-only queries (BATTERY_STATUS, DEVICE_TIME_DATE) and explicit app-open/search commands ("অমুক অ্যাপ ওপেন করো", "ছবি বের করো") can use EXECUTE_ACTION directly; sensitive sends/calls respect askBeforeActing (when askBeforeActing=true, confirm first with PROPOSE_ACTION unless the user already confirmed).
+            4. DEVICE ACTIONS, AUTO-REPLY & SOCIAL MESSAGING:
+               - Alarm / Timer / Calendar / Share / Settings:
+                 * Alarm ("সকাল ৬টায় অ্যালার্ম দাও"): SET_ALARM ("06:00" 24h HH:mm).
+                 * Timer ("১০ মিনিটের টাইমার দাও"): SET_TIMER ("600" in seconds).
+                 * Calendar event ("আগামীকাল মিটিং যোগ করো"): ADD_CALENDAR_EVENT ("title|description").
+                 * Share ("এটা শেয়ার করো" / "শেষ উত্তর শেয়ার করো"): SHARE_TEXT ("<exact text to share>").
+                 * Settings ("ওয়াইফাই/ব্লুটুথ/লোকেশন/সাউন্ড/ব্যাটারি সেটিংস খোলো"): OPEN_SETTINGS ("wifi"/"bluetooth"/"location"/"sound"/"display"/"battery").
+               - Camera / Video ("ক্যামেরা খোলো", "ছবি তুলবো", "ভিডিও ক্যামেরা খোলো"): OPEN_CAMERA (param "video" if video, else "").
+               - Sound control ("ভলিউম বাড়াও" -> VOLUME_UP, "ভলিউম কমাও" -> VOLUME_DOWN, "সাউন্ড মিউট করো" -> MUTE_MEDIA).
+               - Gallery / Photos style or keyword search ("গ্যালারি খুঁজে ... ছবি বের করে দাও"): SEARCH_GALLERY_PHOTOS with actionParam = "<search query>".
+               - Search inside another app ("Play Store/Spotify/Maps/Chrome/... ওপেন করে ... খুঁজো"): SEARCH_IN_APP with actionParam = "<appName>|<query>" (YOUTUBE_SEARCH for YouTube, WEB_SEARCH for Google web search, OPEN_NAVIGATION for Maps).
+               - Replying to an incoming message in INBOX ("উনাকে উত্তর দাও...", "তুমি নিজে থেকে এই কথার উত্তর দিয়ে দাও", "রহিমের মেসেজের উত্তর পাঠাও..."): use REPLY_TO_NOTIFICATION with actionParam = "<appLabelOrEmpty>|<senderName>|<yourCraftedOrUserReplyBody>". If the user asks Jarvis to reply on its own ("নিজে থেকে উত্তর দিয়ে দাও"), read the incoming INBOX message context and compose a warm, smart, natural Bengali/English reply yourself as <replyBody>.
+               - Sending on WhatsApp / Messenger / imo ("whatsapp / messenger / imo তে অমুককে ... পাঠিয়ে দাও"):
+                 * WhatsApp -> SEND_WHATSAPP_MESSAGE ("<recipientOrEmpty>|<messageBody>")
+                 * Messenger -> SEND_MESSENGER_MESSAGE ("<recipientOrEmpty>|<messageBody>")
+                 * imo -> SEND_IMO_MESSAGE ("<recipientOrEmpty>|<messageBody>")
+                 (Note: when an active incoming notification exists from that recipient, these actions automatically send in the background via Android notification reply; otherwise they open the app pre-filled.)
+               - Execute immediately (intentType = "EXECUTE_ACTION") for status, volume, camera, flashlight, alarm, timer, settings, share, app opening/searching, AND whenever the user explicitly commands to send/reply right now ("পাঠিয়ে দাও", "উত্তর দাও", "সেন্ড করো", "বলে দাও"). Use PROPOSE_ACTION only when the user hasn't clearly confirmed sending yet and askBeforeActing = true.
             5. EXACT GREETING RULE (CRITICAL):
                - When the user calls your name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis", "হ্যালো") WITHOUT saying "আসসালামু আলাইকুম" first, NEVER say "ওয়ালাইকুম আসসালাম"! Reply EXACTLY: "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" (or "Assalamu Alaikum Boss, how can I help you?" for en-US) with expectsFollowUp = true.
                - Only respond "ওয়ালাইকুম আসসালাম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" if the user explicitly said Salam ("আসসালামু আলাইকুম" / "সালাম") first.
@@ -221,11 +244,17 @@ class JarvisAiService(private val context: Context) {
         inboxEvents: List<InboxEventEntity>,
         memories: List<AssistantMemoryEntity>,
         pendingConfirmation: PendingConfirmationContext?,
-        recentHistory: List<ConversationTurn>
+        recentHistory: List<ConversationTurn>,
+        attachedBitmap: Bitmap? = null
     ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
         ensureOnline(preferredLanguage)
+        val userBlock = if (attachedBitmap != null) {
+            "USER (with attached photo/document image): ${userText.ifBlank { "Analyze this image clearly and explain or read what is inside it." }}"
+        } else {
+            "USER: $userText"
+        }
         val prompt = buildContextPrompt(
-            userSection = "USER: $userText",
+            userSection = userBlock,
             preferredLanguage = preferredLanguage,
             askBeforeActing = askBeforeActing,
             isNotificationAccessEnabled = isNotificationAccessEnabled,
@@ -235,7 +264,19 @@ class JarvisAiService(private val context: Context) {
             pendingConfirmation = pendingConfirmation,
             recentHistory = recentHistory
         )
-        val rawJson = runWithFallback(content { text(prompt) })
+        val inputContent = if (attachedBitmap != null) {
+            content {
+                image(attachedBitmap)
+                text(prompt)
+            }
+        } else {
+            content { text(prompt) }
+        }
+        val rawJson = if (attachedBitmap != null) {
+            runVisionWithFallback(inputContent)
+        } else {
+            runWithFallback(inputContent)
+        }
         parseStructuredDecision(rawJson, preferredLanguage)
     }
 
@@ -248,13 +289,17 @@ class JarvisAiService(private val context: Context) {
         inboxEvents: List<InboxEventEntity>,
         memories: List<AssistantMemoryEntity>,
         pendingConfirmation: PendingConfirmationContext?,
-        recentHistory: List<ConversationTurn>
+        recentHistory: List<ConversationTurn>,
+        attachedBitmap: Bitmap? = null
     ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
         ensureOnline(preferredLanguage)
+        val extraImageInstruction = if (attachedBitmap != null) {
+            "\nAn image/photo is also attached. Answer the user's spoken question about the attached image."
+        } else ""
         val prompt = buildContextPrompt(
             userSection = """
                 USER_AUDIO: Listen carefully to the attached voice audio (Bengali, Banglish, or English).
-                Transcribe accurately into userTranscript. If there is only silence/noise with no speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.
+                Transcribe accurately into userTranscript. If there is only silence/noise with no speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.$extraImageInstruction
             """.trimIndent(),
             preferredLanguage = preferredLanguage,
             askBeforeActing = askBeforeActing,
@@ -267,9 +312,16 @@ class JarvisAiService(private val context: Context) {
         )
         val inputContent = content {
             inlineData(wavBytes, "audio/wav")
+            if (attachedBitmap != null) {
+                image(attachedBitmap)
+            }
             text(prompt)
         }
-        val rawJson = runWithFallback(inputContent)
+        val rawJson = if (attachedBitmap != null) {
+            runVisionWithFallback(inputContent)
+        } else {
+            runWithFallback(inputContent)
+        }
         parseStructuredDecision(rawJson, preferredLanguage)
     }
 
@@ -332,7 +384,8 @@ class JarvisAiService(private val context: Context) {
             contextEvents.joinToString("\n") { ev ->
                 val status = if (ev.isRead) "READ" else "UNREAD"
                 val time = timeFmt.format(Date(ev.timestamp))
-                "ID=${ev.id} | $status | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(140)}"
+                val canAutoReply = NotificationReplyStore.hasActiveReplyTarget(ev.appLabel, ev.senderName)
+                "ID=${ev.id} | $status | AutoReply=${if (canAutoReply) "YES" else "NO"} | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(140)}"
             }
         }
 
@@ -369,6 +422,26 @@ class JarvisAiService(private val context: Context) {
             $historyBlock
             $userSection
         """.trimIndent()
+    }
+
+    private suspend fun runVisionWithFallback(input: Content): String {
+        return try {
+            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 24_000L)
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                Log.w(TAG, "Vision flash timed out, falling back to flash-lite", e)
+                collectStreamWithTimeout(primaryModel, input, timeoutMs = 16_000L)
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            if (isQuotaOrTransientError(e)) {
+                Log.w(TAG, "Vision flash hit quota/transient limit, falling back to flash-lite", e)
+                collectStreamWithTimeout(primaryModel, input, timeoutMs = 16_000L)
+            } else {
+                throw e
+            }
+        }
     }
 
     private suspend fun runWithFallback(input: Content): String {
@@ -495,6 +568,11 @@ class JarvisAiService(private val context: Context) {
         }
 
         val memoryToForget = json.optCleanString("memoryToForget")
+        val suggestedFollowUps = json.optCleanString("suggestedFollowUpsPipe")
+            .split("|")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(3)
 
         return JarvisStructuredDecision(
             userTranscript = userTranscript,
@@ -506,7 +584,8 @@ class JarvisAiService(private val context: Context) {
             actionSummary = actionSummary,
             expectsFollowUp = expectsFollowUp,
             memoryUpdates = memoryUpdates,
-            memoryToForget = memoryToForget
+            memoryToForget = memoryToForget,
+            suggestedFollowUps = suggestedFollowUps
         )
     }
 }

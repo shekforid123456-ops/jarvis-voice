@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +69,7 @@ fun InboxBriefingScreen(
     uiState: JarvisUiState,
     onAskBriefing: () -> Unit,
     onReadAloud: (InboxEventEntity) -> Unit,
+    onQuickReply: (InboxEventEntity) -> Unit,
     onDeleteEvent: (Long) -> Unit,
     onMarkAllRead: () -> Unit,
     onClearAll: () -> Unit,
@@ -255,6 +258,7 @@ fun InboxBriefingScreen(
                         event = item,
                         isBn = isBn,
                         onReadAloud = { onReadAloud(item) },
+                        onQuickReply = { onQuickReply(item) },
                         onDelete = { onDeleteEvent(item.id) }
                     )
                 }
@@ -268,6 +272,7 @@ private fun InboxEventCard(
     event: InboxEventEntity,
     isBn: Boolean,
     onReadAloud: () -> Unit,
+    onQuickReply: () -> Unit,
     onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("hh:mm a · dd MMM", Locale.getDefault()) }
@@ -367,16 +372,35 @@ private fun InboxEventCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            OutlinedButton(
-                onClick = onReadAloud,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .testTag("read_aloud_button_${event.id}")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (isBn) "এটা পড়ে শোনাও" else "Read Aloud")
+                OutlinedButton(
+                    onClick = onReadAloud,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("read_aloud_button_${event.id}")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isBn) "পড়ে শোনাও" else "Read Aloud")
+                }
+
+                if (event.eventType != EventType.CALL) {
+                    FilledTonalButton(
+                        onClick = onQuickReply,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("reply_event_button_${event.id}")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "উত্তর দিন" else "Reply")
+                    }
+                }
             }
         }
     }

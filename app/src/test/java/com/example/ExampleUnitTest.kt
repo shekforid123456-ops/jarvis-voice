@@ -21,5 +21,13 @@ class ExampleUnitTest {
         assertTrue(VoicePipeline.isFemaleVoice("Kore"))
         assertTrue(DeviceActionType.entries.contains(DeviceActionType.SEARCH_IN_APP))
         assertTrue(DeviceActionType.entries.contains(DeviceActionType.SEARCH_GALLERY_PHOTOS))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.REPLY_TO_NOTIFICATION))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.SEND_MESSENGER_MESSAGE))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.SEND_IMO_MESSAGE))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.VOLUME_UP))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.VOLUME_DOWN))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.MUTE_MEDIA))
+        assertTrue(DeviceActionType.entries.contains(DeviceActionType.OPEN_CAMERA))
+        assertEquals(1.0f, com.example.data.preferences.JarvisPreferences().speechSpeed)
     }
 }

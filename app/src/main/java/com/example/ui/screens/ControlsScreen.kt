@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -23,6 +25,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +56,8 @@ fun ControlsScreen(
     onSpeakRepliesChange: (Boolean) -> Unit,
     onLanguageSelect: (String) -> Unit,
     onVoiceSelect: (String) -> Unit,
+    onSpeechSpeedChange: (Float) -> Unit,
+    onRunVoiceExample: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -222,6 +228,29 @@ fun ControlsScreen(
                         }
                     }
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isBn) "কথা বলার গতি (Speech Speed)" else "Speech Speed",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    val speeds = listOf(
+                        0.85f to (if (isBn) "ধীর" else "Slow"),
+                        1.0f to (if (isBn) "স্বাভাবিক" else "Normal"),
+                        1.18f to (if (isBn) "দ্রুত" else "Fast")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        speeds.forEach { (rate, label) ->
+                            val selected = kotlin.math.abs(uiState.preferences.speechSpeed - rate) < 0.05f
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSpeechSpeedChange(rate) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("speech_speed_${rate}")
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -337,6 +366,80 @@ fun ControlsScreen(
                         Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (isBn) "টেস্ট SMS" else "Test SMS")
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isBn) "জার্ভিস কী কী করতে পারে? (ট্যাপ করে চালান)" else "Try Jarvis Commands",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Text(
+                    text = if (isBn) {
+                        "ছবি বিশ্লেষণ, অ্যালার্ম, টাইমার, ক্যালেন্ডার, ওয়াইফাই সেটিংস বা ভয়েস উত্তর—যেকোনো একটিতে ট্যাপ করে দেখুন:"
+                    } else {
+                        "Tap any smart voice command below to run it right now:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val examples = if (isBn) {
+                    listOf(
+                        "আজকের আপডেট",
+                        "সকাল ৬টায় অ্যালার্ম দাও",
+                        "৫ মিনিটের টাইমার দাও",
+                        "ওয়াইফাই সেটিংস খোলো",
+                        "আজকের ক্যালেন্ডারে মিটিং যোগ করো",
+                        "ভলিউম বাড়াও"
+                    )
+                } else {
+                    listOf(
+                        "Daily briefing",
+                        "Set alarm for 6 AM",
+                        "Set 5 minute timer",
+                        "Open Wi-Fi settings",
+                        "Add calendar meeting",
+                        "Volume up"
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    examples.forEachIndexed { idx, cmd ->
+                        AssistChip(
+                            onClick = { onRunVoiceExample(cmd) },
+                            label = { Text(cmd) },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("voice_example_chip_$idx")
+                        )
                     }
                 }
             }

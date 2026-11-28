@@ -34,6 +34,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startCorrectionForReply(replyText: String) = coordinator.startCorrectionForReply(replyText)
 
+    fun prefillReplyForEvent(event: InboxEventEntity) = coordinator.prefillReplyForEvent(event)
+
+    fun speakMessageReplay(text: String) = coordinator.speakMessageReplay(text)
+
+    fun copyTextToClipboard(text: String) = coordinator.copyTextToClipboard(text)
+
+    fun attachImageUri(uriString: String?) = coordinator.attachImageUri(uriString)
+
+    fun clearAttachedImage() = coordinator.clearAttachedImage()
+
     fun consumePrefillDraft() = coordinator.consumePrefillDraft()
 
     fun confirmPendingAction() = coordinator.confirmPendingAction()
@@ -67,7 +77,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setVoiceName(voiceName: String) = coordinator.setVoiceName(voiceName)
 
+    fun setSpeechSpeed(speed: Float) = coordinator.setSpeechSpeed(speed)
+
     fun openNotificationListenerSettings() = coordinator.openNotificationListenerSettings()
+
+    fun openAppInfoSettings() = coordinator.openAppInfoSettings()
 
     fun sendDiagnosticSelfTest(type: EventType) = coordinator.sendDiagnosticSelfTest(type)
 

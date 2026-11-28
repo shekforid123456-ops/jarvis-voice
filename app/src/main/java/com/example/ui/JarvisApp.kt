@@ -4,39 +4,50 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -67,6 +78,7 @@ fun JarvisApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(JarvisTab.CONSOLE) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     if (currentTab != JarvisTab.CONSOLE) {
@@ -119,6 +131,14 @@ fun JarvisApp(
         }
     }
 
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachImageUri(uri.toString())
+        }
+    }
+
     LaunchedEffect(uiState.errorMessage) {
         val err = uiState.errorMessage
         if (!err.isNullOrBlank()) {
@@ -161,6 +181,21 @@ fun JarvisApp(
     }
 
     val isBn = uiState.preferences.languageCode.startsWith("bn")
+    var showNotificationGuide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.isNotificationAccessEnabled) {
+        if (uiState.isNotificationAccessEnabled) {
+            showNotificationGuide = false
+        }
+    }
+
+    val handleOpenNotificationAccess = {
+        if (!uiState.isNotificationAccessEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            showNotificationGuide = true
+        } else {
+            viewModel.openNotificationListenerSettings()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 700.dp
@@ -215,7 +250,7 @@ fun JarvisApp(
                         onConfirmPending = { viewModel.confirmPendingAction() },
                         onCancelPending = { viewModel.cancelPendingAction() },
                         onStopSpeaking = { viewModel.stopSpeaking() },
-                        onEnableListener = { viewModel.openNotificationListenerSettings() },
+                        onEnableListener = handleOpenNotificationAccess,
                         onToggleLanguage = {
                             val next = if (isBn) "en-US" else "bn-BD"
                             viewModel.setLanguageCode(next)
@@ -227,6 +262,21 @@ fun JarvisApp(
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
                         onImproveReply = { viewModel.startCorrectionForReply(it) },
+                        onReplayMessage = { viewModel.speakMessageReplay(it) },
+                        onCopyMessage = { text ->
+                            viewModel.copyTextToClipboard(text)
+                            uiScope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (isBn) "বস, লেখাটি কপি করা হয়েছে।" else "Copied to clipboard."
+                                )
+                            }
+                        },
+                        onPickPhotoClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onClearAttachment = { viewModel.clearAttachedImage() },
                         onConsumePrefill = { viewModel.consumePrefillDraft() },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -241,10 +291,14 @@ fun JarvisApp(
                             currentTab = JarvisTab.CONSOLE
                             viewModel.readSpecificEventNow(event)
                         },
+                        onQuickReply = { event ->
+                            viewModel.prefillReplyForEvent(event)
+                            currentTab = JarvisTab.CONSOLE
+                        },
                         onDeleteEvent = { viewModel.deleteInboxEvent(it) },
                         onMarkAllRead = { viewModel.markAllInboxRead() },
                         onClearAll = { viewModel.clearAllInbox() },
-                        onEnableListener = { viewModel.openNotificationListenerSettings() },
+                        onEnableListener = handleOpenNotificationAccess,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -274,13 +328,18 @@ fun JarvisApp(
                         onSpeakRepliesChange = { viewModel.setSpeakReplies(it) },
                         onLanguageSelect = { viewModel.setLanguageCode(it) },
                         onVoiceSelect = { viewModel.setVoiceName(it) },
+                        onSpeechSpeedChange = { viewModel.setSpeechSpeed(it) },
+                        onRunVoiceExample = { exampleCmd ->
+                            currentTab = JarvisTab.CONSOLE
+                            viewModel.submitUserInput(exampleCmd)
+                        },
                         onRequestMicPermission = {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                         },
-                        onOpenNotificationSettings = { viewModel.openNotificationListenerSettings() },
+                        onOpenNotificationSettings = handleOpenNotificationAccess,
                         onInstallBengaliVoice = { viewModel.openTtsVoiceInstaller() },
                         onSendSelfTest = handleSelfTest,
                         onClearChatHistory = { viewModel.clearChatHistory() },
@@ -290,6 +349,93 @@ fun JarvisApp(
             }
         }
     }
+
+    if (showNotificationGuide) {
+        NotificationAccessGuideDialog(
+            isBn = isBn,
+            onOpenAppInfo = { viewModel.openAppInfoSettings() },
+            onOpenNotificationSettings = {
+                showNotificationGuide = false
+                viewModel.openNotificationListenerSettings()
+            },
+            onDismiss = { showNotificationGuide = false }
+        )
+    }
+}
+
+@Composable
+private fun NotificationAccessGuideDialog(
+    isBn: Boolean,
+    onOpenAppInfo: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.NotificationsActive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (isBn) "নোটিফিকেশন অ্যাক্সেস অন করার নিয়ম" else "Unlock Notification Access"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isBn) {
+                        "ফোনে APK আলাদাভাবে ইনস্টল করলে Android নিরাপত্তার কারণে \"Restricted setting\" দেখিয়ে সুইচ বন্ধ রাখে। অন করতে এই ২টি ধাপ অনুসরণ করুন:"
+                    } else {
+                        "Android shows \"Restricted setting\" for sideloaded APKs until you unlock restricted settings:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = if (isBn) {
+                        "১. নিচের \"App Info খুলুন\" বাটনে যান → উপরের ডানদিকে ⋮ (৩-ডট মেনু) অথবা পেজের একদম নিচে গিয়ে \"Allow restricted settings\" চালু করুন।"
+                    } else {
+                        "1. Tap \"Open App Info\" → tap ⋮ (top-right) or scroll down and allow \"Restricted settings\"."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = if (isBn) {
+                        "২. তারপর \"Notification Access খুলুন\"-এ গিয়ে Jarvis Voice সুইচটি চালু করুন। (যদি ৩-ডট মেনুতে অপশন না পান, আগে Notification Access-এ ঢুকে একবার Jarvis Voice সুইচে ট্যাপ করে ফিরে এসে App Info দেখুন।)"
+                    } else {
+                        "2. Return and tap \"Open Notification Access\" to turn Jarvis Voice ON. (If \"Allow restricted settings\" isn't visible yet, tap the disabled switch once first, then reopen App Info.)"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onOpenAppInfo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("guide_open_app_info_button")
+                    ) {
+                        Text(if (isBn) "১. App Info খুলুন (Restricted settings)" else "1. Open App Info")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenNotificationSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("guide_open_notif_access_button")
+                    ) {
+                        Text(if (isBn) "২. Notification Access খুলুন" else "2. Open Notification Access")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isBn) "বন্ধ করুন" else "Close")
+            }
+        }
+    )
 }
 
 @Composable

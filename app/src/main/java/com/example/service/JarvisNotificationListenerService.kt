@@ -1,8 +1,11 @@
 package com.example.service
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -27,6 +30,11 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         repository = InboxRepository(dao)
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationReplyStore.attachListener(this)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val notification = sbn.notification ?: return
@@ -36,6 +44,10 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         val isSelfTest = extras.getBoolean(EXTRA_JARVIS_SELF_TEST, false)
         if (pkg == packageName && !isSelfTest) {
             return
+        }
+
+        if (!isSelfTest) {
+            NotificationReplyStore.indexNotification(this, sbn)
         }
 
         val category = notification.category
@@ -128,7 +140,12 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         }.getOrElse { pkg.substringAfterLast('.') }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        NotificationReplyStore.removeNotification(sbn?.key)
+    }
+
     override fun onDestroy() {
+        NotificationReplyStore.detachListener(this)
         super.onDestroy()
         serviceScope.cancel()
     }
@@ -144,10 +161,32 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         }
 
         fun openNotificationListenerSettings(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val detailIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
+                    putExtra(
+                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        ComponentName(context, JarvisNotificationListenerService::class.java).flattenToString()
+                    )
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (runCatching { context.startActivity(detailIntent); true }.getOrDefault(false)) {
+                    return
+                }
+            }
             val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            runCatching { context.startActivity(intent) }
+        }
+
+        fun openAppInfoSettings(context: Context) {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
         }
     }
 }

@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.PowerManager
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val TAG = "JarvisCoordinator"
 
@@ -75,6 +79,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private val _batteryPercent = MutableStateFlow(actionExecutor.getBatteryPercentage())
     private val _isAlwaysOnServiceActive = MutableStateFlow(false)
     private val _prefillDraftText = MutableStateFlow<String?>(null)
+    private val _pendingAttachmentUri = MutableStateFlow<String?>(null)
+    private val _suggestedFollowUps = MutableStateFlow<List<String>>(emptyList())
     private val _errorMessage = MutableStateFlow<String?>(null)
 
     @Volatile
@@ -107,12 +113,18 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             batteryPct = batteryPct,
             alwaysOnActive = false,
             prefill = null,
+            attachmentUri = null,
+            followUps = emptyList(),
             error = null
         )
     }.combine(_isAlwaysOnServiceActive) { snapshot, alwaysOn ->
         snapshot.copy(alwaysOnActive = alwaysOn)
     }.combine(_prefillDraftText) { snapshot, prefill ->
         snapshot.copy(prefill = prefill)
+    }.combine(_pendingAttachmentUri) { snapshot, uri ->
+        snapshot.copy(attachmentUri = uri)
+    }.combine(_suggestedFollowUps) { snapshot, followUps ->
+        snapshot.copy(followUps = followUps)
     }.combine(_errorMessage) { snapshot, error ->
         snapshot.copy(error = error)
     }
@@ -161,6 +173,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             isWakeWordListening = voice.wakeListening,
             isAlwaysOnServiceActive = perms.alwaysOnActive,
             prefillDraftText = perms.prefill,
+            pendingAttachmentUri = perms.attachmentUri,
+            suggestedFollowUps = perms.followUps,
             errorMessage = perms.error
         )
     }.stateIn(
@@ -175,6 +189,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         scope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 voicePipeline.setVoiceName(prefs.voiceName)
+                voicePipeline.setSpeechRate(prefs.speechSpeed)
                 voicePipeline.setLocale(prefs.languageCode)
                 syncWakeAndServiceState(prefs)
             }
@@ -435,9 +450,73 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         _prefillDraftText.value = prefix
     }
 
+    fun prefillReplyForEvent(event: InboxEventEntity) {
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        _prefillDraftText.value = if (isBn) {
+            "${event.senderName} (${event.appLabel})-কে উত্তর দাও: "
+        } else {
+            "Reply to ${event.senderName} on ${event.appLabel}: "
+        }
+    }
+
+    fun speakMessageReplay(text: String) {
+        if (text.isBlank()) return
+        val prefs = uiState.value.preferences
+        voicePipeline.stopSpeaking()
+        voicePipeline.setLocale(prefs.languageCode)
+        voicePipeline.setVoiceName(prefs.voiceName)
+        acquireInteractionWakeLock()
+        voicePipeline.speak(text) {
+            releaseInteractionWakeLock()
+            if (prefs.wakeWordEnabled && _hasMicPermission.value) {
+                startWakeWordMonitor(prefs.languageCode)
+            }
+        }
+    }
+
+    fun copyTextToClipboard(text: String) {
+        if (text.isBlank()) return
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        actionExecutor.execute(DeviceActionType.COPY_TO_CLIPBOARD, text, isBn)
+    }
+
+    fun attachImageUri(uriString: String?) {
+        _pendingAttachmentUri.value = uriString?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearAttachedImage() {
+        _pendingAttachmentUri.value = null
+    }
+
     fun consumePrefillDraft() {
         _prefillDraftText.value = null
     }
+
+    private suspend fun decodeScaledBitmapFromUri(uriString: String?): Bitmap? =
+        withContext(Dispatchers.IO) {
+            if (uriString.isNullOrBlank()) return@withContext null
+            runCatching {
+                val uri = Uri.parse(uriString)
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                var sampleSize = 1
+                while (maxDim / sampleSize > 1280) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to decode attached image URI", err)
+            }.getOrNull()
+        }
 
     fun confirmPendingAction() {
         if (_pendingConfirmation.value == null) return
@@ -474,14 +553,15 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
     fun submitUserInput(rawText: String) {
         val userText = rawText.trim()
-        if (userText.isEmpty() || _isThinking.value) return
+        val pendingUri = _pendingAttachmentUri.value
+        if ((userText.isEmpty() && pendingUri == null) || _isThinking.value) return
 
         voicePipeline.stopSpeaking()
         _errorMessage.value = null
         _batteryPercent.value = actionExecutor.getBatteryPercentage()
         acquireInteractionWakeLock()
 
-        if (isPureWakeCall(userText)) {
+        if (pendingUri == null && isPureWakeCall(userText)) {
             val localeCode = uiState.value.preferences.languageCode
             val isBn = localeCode.startsWith("bn")
             val greeting = if (isBn) {
@@ -489,6 +569,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             } else {
                 "Assalamu Alaikum Boss, how can I help you?"
             }
+            _suggestedFollowUps.value = emptyList()
             scope.launch {
                 memoryRepository.appendChatMessage(isUser = true, text = userText)
                 memoryRepository.appendChatMessage(
@@ -501,10 +582,22 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             return
         }
 
+        _pendingAttachmentUri.value = null
+        val isBnNow = uiState.value.preferences.languageCode.startsWith("bn")
+        val loggedUserText = when {
+            pendingUri != null && userText.isNotEmpty() ->
+                if (isBnNow) "[ছবি সংযুক্ত] $userText" else "[Photo attached] $userText"
+            pendingUri != null ->
+                if (isBnNow) "[ছবি বিশ্লেষণ করুন]" else "[Analyze attached photo]"
+            else -> userText
+        }
+
         scope.launch {
-            memoryRepository.appendChatMessage(isUser = true, text = userText)
+            memoryRepository.appendChatMessage(isUser = true, text = loggedUserText)
             _isThinking.value = true
+            var decodedBitmap: Bitmap? = null
             try {
+                decodedBitmap = decodeScaledBitmapFromUri(pendingUri)
                 val prefs = uiState.value.preferences
                 val recentInbox = inboxRepository.getRecentEvents()
                 val savedMemories = memoryRepository.getAllMemories()
@@ -521,7 +614,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     inboxEvents = recentInbox,
                     memories = savedMemories,
                     pendingConfirmation = _pendingConfirmation.value,
-                    recentHistory = recentHistory
+                    recentHistory = recentHistory,
+                    attachedBitmap = decodedBitmap
                 )
                 applyDecisionAndRespond(decision, recentInbox, prefs)
             } catch (e: TimeoutCancellationException) {
@@ -532,6 +626,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             } catch (e: Exception) {
                 handleProcessingError(e)
             } finally {
+                runCatching { decodedBitmap?.recycle() }
                 _isThinking.value = false
             }
         }
@@ -540,6 +635,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private fun submitUserAudio(wavBytes: ByteArray) {
         if (wavBytes.isEmpty() || _isThinking.value) return
 
+        val pendingUri = _pendingAttachmentUri.value
+        _pendingAttachmentUri.value = null
+
         voicePipeline.stopSpeaking()
         _errorMessage.value = null
         _batteryPercent.value = actionExecutor.getBatteryPercentage()
@@ -547,7 +645,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
         scope.launch {
             _isThinking.value = true
+            var decodedBitmap: Bitmap? = null
             try {
+                decodedBitmap = decodeScaledBitmapFromUri(pendingUri)
                 val prefs = uiState.value.preferences
                 val recentInbox = inboxRepository.getRecentEvents()
                 val savedMemories = memoryRepository.getAllMemories()
@@ -563,11 +663,18 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     inboxEvents = recentInbox,
                     memories = savedMemories,
                     pendingConfirmation = _pendingConfirmation.value,
-                    recentHistory = recentHistory
+                    recentHistory = recentHistory,
+                    attachedBitmap = decodedBitmap
                 )
 
                 if (decision.userTranscript.isNotBlank()) {
-                    memoryRepository.appendChatMessage(isUser = true, text = decision.userTranscript)
+                    val isBn = prefs.languageCode.startsWith("bn")
+                    val transcriptLog = if (decodedBitmap != null) {
+                        if (isBn) "[ছবি] ${decision.userTranscript}" else "[Photo] ${decision.userTranscript}"
+                    } else {
+                        decision.userTranscript
+                    }
+                    memoryRepository.appendChatMessage(isUser = true, text = transcriptLog)
                 }
                 applyDecisionAndRespond(decision, recentInbox, prefs)
             } catch (e: TimeoutCancellationException) {
@@ -578,6 +685,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             } catch (e: Exception) {
                 handleProcessingError(e)
             } finally {
+                runCatching { decodedBitmap?.recycle() }
                 _isThinking.value = false
             }
         }
@@ -670,12 +778,30 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         typeToRun == DeviceActionType.SEARCH_IN_APP ||
                         typeToRun == DeviceActionType.SEARCH_GALLERY_PHOTOS ||
                         typeToRun == DeviceActionType.SEND_WHATSAPP_MESSAGE ||
+                        typeToRun == DeviceActionType.SEND_MESSENGER_MESSAGE ||
+                        typeToRun == DeviceActionType.SEND_IMO_MESSAGE ||
+                        typeToRun == DeviceActionType.REPLY_TO_NOTIFICATION ||
+                        typeToRun == DeviceActionType.COMPOSE_SMS ||
                         typeToRun == DeviceActionType.OPEN_APP ||
+                        typeToRun == DeviceActionType.VOLUME_UP ||
+                        typeToRun == DeviceActionType.VOLUME_DOWN ||
+                        typeToRun == DeviceActionType.MUTE_MEDIA ||
+                        typeToRun == DeviceActionType.OPEN_CAMERA ||
                         !result.success
                     ) {
                         if (result.message.isNotBlank()) {
                             finalReply = result.message
                         }
+                    }
+                    if (result.success && decision.targetItemIds.isNotEmpty() && (
+                            typeToRun == DeviceActionType.REPLY_TO_NOTIFICATION ||
+                                typeToRun == DeviceActionType.SEND_WHATSAPP_MESSAGE ||
+                                typeToRun == DeviceActionType.SEND_MESSENGER_MESSAGE ||
+                                typeToRun == DeviceActionType.SEND_IMO_MESSAGE ||
+                                typeToRun == DeviceActionType.COMPOSE_SMS
+                            )
+                    ) {
+                        inboxRepository.markAsRead(decision.targetItemIds)
                     }
                     tagLabel = tagLabel ?: if (result.success) "EXECUTED" else "ACTION FAILED"
                 }
@@ -695,6 +821,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             }
         }
 
+        _suggestedFollowUps.value = decision.suggestedFollowUps
         memoryRepository.appendChatMessage(
             isUser = false,
             text = finalReply,
@@ -768,6 +895,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         scope.launch {
             memoryRepository.clearChatHistory()
             _pendingConfirmation.value = null
+            _pendingAttachmentUri.value = null
+            _suggestedFollowUps.value = emptyList()
             seedWelcomeIfFirstLaunch()
         }
     }
@@ -826,8 +955,18 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         }
     }
 
+    fun setSpeechSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.8f, 1.3f)
+        voicePipeline.setSpeechRate(clamped)
+        scope.launch { preferencesRepository.setSpeechSpeed(clamped) }
+    }
+
     fun openNotificationListenerSettings() {
         JarvisNotificationListenerService.openNotificationListenerSettings(appContext)
+    }
+
+    fun openAppInfoSettings() {
+        JarvisNotificationListenerService.openAppInfoSettings(appContext)
     }
 
     fun sendDiagnosticSelfTest(type: EventType) {
@@ -878,6 +1017,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val batteryPct: Int,
         val alwaysOnActive: Boolean,
         val prefill: String?,
+        val attachmentUri: String?,
+        val followUps: List<String>,
         val error: String?
     )
 

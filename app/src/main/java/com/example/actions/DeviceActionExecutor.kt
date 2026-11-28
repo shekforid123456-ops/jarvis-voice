@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -23,6 +24,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.local.EventType
 import com.example.service.JarvisNotificationListenerService
+import com.example.service.NotificationReplyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +42,9 @@ enum class DeviceActionType {
     DIAL_CALL,
     COMPOSE_SMS,
     SEND_WHATSAPP_MESSAGE,
+    SEND_MESSENGER_MESSAGE,
+    SEND_IMO_MESSAGE,
+    REPLY_TO_NOTIFICATION,
     SHARE_TEXT,
     COPY_TO_CLIPBOARD,
     WEB_SEARCH,
@@ -47,7 +52,11 @@ enum class DeviceActionType {
     OPEN_NAVIGATION,
     OPEN_SETTINGS,
     BATTERY_STATUS,
-    DEVICE_TIME_DATE
+    DEVICE_TIME_DATE,
+    VOLUME_UP,
+    VOLUME_DOWN,
+    MUTE_MEDIA,
+    OPEN_CAMERA
 }
 
 data class ActionExecutionResult(
@@ -72,6 +81,9 @@ class DeviceActionExecutor(private val context: Context) {
             DeviceActionType.DIAL_CALL -> dialPhone(param, isBengali)
             DeviceActionType.COMPOSE_SMS -> composeSms(param, isBengali)
             DeviceActionType.SEND_WHATSAPP_MESSAGE -> sendWhatsAppMessage(param, isBengali)
+            DeviceActionType.SEND_MESSENGER_MESSAGE -> sendMessengerMessage(param, isBengali)
+            DeviceActionType.SEND_IMO_MESSAGE -> sendImoMessage(param, isBengali)
+            DeviceActionType.REPLY_TO_NOTIFICATION -> replyToNotification(param, isBengali)
             DeviceActionType.SHARE_TEXT -> shareText(param, isBengali)
             DeviceActionType.COPY_TO_CLIPBOARD -> copyToClipboard(param, isBengali)
             DeviceActionType.WEB_SEARCH -> webSearch(param, isBengali)
@@ -80,6 +92,10 @@ class DeviceActionExecutor(private val context: Context) {
             DeviceActionType.OPEN_SETTINGS -> openSettings(param, isBengali)
             DeviceActionType.BATTERY_STATUS -> readBatteryStatus(isBengali)
             DeviceActionType.DEVICE_TIME_DATE -> readDateTime(isBengali)
+            DeviceActionType.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE, isBengali)
+            DeviceActionType.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER, isBengali)
+            DeviceActionType.MUTE_MEDIA -> adjustVolume(AudioManager.ADJUST_MUTE, isBengali)
+            DeviceActionType.OPEN_CAMERA -> openCamera(param, isBengali)
         }
     }
 
@@ -254,6 +270,12 @@ class DeviceActionExecutor(private val context: Context) {
 
             lowerApp.contains("হোয়াটসঅ্যাপ") || lowerApp.contains("হোয়াটসঅ্যাপ") || lowerApp.contains("whatsapp") ->
                 sendWhatsAppMessage("|$query", isBengali)
+
+            lowerApp.contains("মেসেঞ্জার") || lowerApp.contains("messenger") ->
+                sendMessengerMessage("|$query", isBengali)
+
+            lowerApp.contains("ইমো") || lowerApp.contains("imo") ->
+                sendImoMessage("|$query", isBengali)
 
             else -> executeGenericInAppSearch(rawApp, query, isBengali)
         }
@@ -591,6 +613,23 @@ class DeviceActionExecutor(private val context: Context) {
         val parts = param.split("|", limit = 2)
         val rawRecipient = parts.getOrNull(0)?.trim().orEmpty()
         val body = parts.getOrNull(1)?.trim().orEmpty()
+
+        if (body.isNotBlank() && rawRecipient.isNotBlank()) {
+            val autoReply = NotificationReplyStore.sendAutoReply(
+                context = context,
+                platformHint = "sms",
+                recipientQuery = rawRecipient,
+                replyText = body
+            )
+            if (autoReply.sentAutomatically) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) "${autoReply.matchedSender}-কে SMS উত্তর সরাসরি পাঠানো হয়েছে।"
+                    else "Automatically sent SMS reply to ${autoReply.matchedSender}."
+                )
+            }
+        }
+
         val digits = rawRecipient.filter { it.isDigit() || it == '+' }
         val resolved = if (digits.length >= 3) digits else lookupContactNumber(rawRecipient).orEmpty()
 
@@ -602,7 +641,7 @@ class DeviceActionExecutor(private val context: Context) {
             context.startActivity(intent)
             ActionExecutionResult(
                 true,
-                if (isBengali) "SMS লেখার স্ক্রিন খোলা হয়েছে।" else "Opened SMS composer."
+                if (isBengali) "SMS লেখার স্ক্রিন খোলা হয়েছে—পাঠাতে Send চাপুন।" else "Opened SMS composer—tap Send."
             )
         }.getOrElse {
             ActionExecutionResult(
@@ -612,10 +651,106 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
+    private fun replyToNotification(param: String, isBengali: Boolean): ActionExecutionResult {
+        val parts = param.split("|", limit = 3)
+        val platform: String
+        val sender: String
+        val body: String
+        when (parts.size) {
+            3 -> {
+                platform = parts[0].trim()
+                sender = parts[1].trim()
+                body = parts[2].trim()
+            }
+            2 -> {
+                platform = ""
+                sender = parts[0].trim()
+                body = parts[1].trim()
+            }
+            else -> {
+                platform = ""
+                sender = ""
+                body = param.trim()
+            }
+        }
+
+        if (body.isBlank()) {
+            return ActionExecutionResult(
+                false,
+                if (isBengali) "উত্তরে কী পাঠাতে হবে তা স্পষ্ট বুঝিনি, আবার বলুন বস।"
+                else "Please tell me what reply message you want to send."
+            )
+        }
+
+        val autoReply = NotificationReplyStore.sendAutoReply(
+            context = context,
+            platformHint = platform,
+            recipientQuery = sender,
+            replyText = body
+        )
+        if (autoReply.sentAutomatically) {
+            return ActionExecutionResult(
+                true,
+                if (isBengali) "${autoReply.matchedAppLabel}-এ ${autoReply.matchedSender}-কে আপনার উত্তর সরাসরি পাঠানো হয়েছে।"
+                else "Reply sent automatically to ${autoReply.matchedSender} on ${autoReply.matchedAppLabel}."
+            )
+        }
+
+        val lowerPlatform = platform.lowercase(Locale.ROOT)
+        return when {
+            lowerPlatform.contains("whatsapp") || lowerPlatform.contains("হোয়াটসঅ্যাপ") || lowerPlatform.contains("হোয়াটসঅ্যাপ") ->
+                sendWhatsAppMessage("$sender|$body", isBengali)
+            lowerPlatform.contains("messenger") || lowerPlatform.contains("মেসেঞ্জার") || lowerPlatform.contains("orca") ->
+                sendMessengerMessage("$sender|$body", isBengali)
+            lowerPlatform.contains("imo") || lowerPlatform.contains("ইমো") ->
+                sendImoMessage("$sender|$body", isBengali)
+            lowerPlatform.contains("sms") ->
+                composeSms("$sender|$body", isBengali)
+            !JarvisNotificationListenerService.isNotificationListenerEnabled(context) ->
+                ActionExecutionResult(
+                    false,
+                    if (isBengali) {
+                        "সরাসরি উত্তর পাঠাতে 'কল/SMS ও নোটিফিকেশন অনুমতি' চালু থাকা প্রয়োজন।"
+                    } else {
+                        "Please enable Notification Access so Jarvis can reply directly to incoming messages."
+                    }
+                )
+            else ->
+                ActionExecutionResult(
+                    false,
+                    if (isBengali) {
+                        "এই মুহূর্তে নোটিফিকেশনে সক্রিয় চ্যাট রিপ্লাই পাওয়া যায়নি—নতুন চ্যাট হলে বলুন WhatsApp, imo নাকি Messenger খুলে দেব।"
+                    } else {
+                        "No active replyable notification was found right now. Let me know if you want to open WhatsApp, imo, or Messenger instead."
+                    }
+                )
+        }
+    }
+
     private fun sendWhatsAppMessage(param: String, isBengali: Boolean): ActionExecutionResult {
         val parts = param.split("|", limit = 2)
         val rawRecipient = parts.getOrNull(0)?.trim().orEmpty()
         val body = parts.getOrNull(1)?.trim().orEmpty()
+
+        if (body.isNotBlank()) {
+            val autoReply = NotificationReplyStore.sendAutoReply(
+                context = context,
+                platformHint = "whatsapp",
+                recipientQuery = rawRecipient,
+                replyText = body
+            )
+            if (autoReply.sentAutomatically) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) {
+                        "WhatsApp-এ ${autoReply.matchedSender}-কে মেসেজটি নিজে থেকেই পাঠানো হয়েছে।"
+                    } else {
+                        "Sent your WhatsApp message automatically to ${autoReply.matchedSender}."
+                    }
+                )
+            }
+        }
+
         val digits = rawRecipient.filter { it.isDigit() || it == '+' }
         val resolved = if (digits.length >= 6) digits else lookupContactNumber(rawRecipient).orEmpty()
 
@@ -637,8 +772,11 @@ class DeviceActionExecutor(private val context: Context) {
             if (launched) {
                 return ActionExecutionResult(
                     true,
-                    if (isBengali) "$rawRecipient-এর WhatsApp চ্যাটে মেসেজটি লেখা হয়েছে—Send বাটনে চাপলেই চলে যাবে।"
-                    else "Opened WhatsApp chat for $rawRecipient with your message ready—tap Send."
+                    if (isBengali) {
+                        "নতুন চ্যাট হওয়ায় $rawRecipient-এর WhatsApp খোলা হয়েছে এবং মেসেজ লেখা আছে—একবার Send বাটনে চাপলেই চলে যাবে।"
+                    } else {
+                        "Opened WhatsApp chat for $rawRecipient with your message ready—tap Send once to complete."
+                    }
                 )
             }
         }
@@ -678,12 +816,143 @@ class DeviceActionExecutor(private val context: Context) {
             context.startActivity(fallbackIntent)
             ActionExecutionResult(
                 true,
-                if (isBengali) "WhatsApp-এ মেসেজ প্রস্তুত করা হয়েছে।" else "Opened WhatsApp message composer."
+                if (isBengali) "WhatsApp-এ মেসেজ প্রস্তুত করা হয়েছে—পাঠাতে Send চাপুন।" else "Opened WhatsApp message composer—tap Send."
             )
         }.getOrElse {
             ActionExecutionResult(
                 false,
                 if (isBengali) "WhatsApp খোলা যায়নি।" else "Could not open WhatsApp."
+            )
+        }
+    }
+
+    private fun sendMessengerMessage(param: String, isBengali: Boolean): ActionExecutionResult {
+        return sendSocialAppMessage(
+            param = param,
+            platformHint = "messenger",
+            appDisplayName = "Messenger",
+            candidatePackages = listOf("com.facebook.orca", "com.facebook.mlite"),
+            aliasKey = "messenger",
+            isBengali = isBengali
+        )
+    }
+
+    private fun sendImoMessage(param: String, isBengali: Boolean): ActionExecutionResult {
+        return sendSocialAppMessage(
+            param = param,
+            platformHint = "imo",
+            appDisplayName = "imo",
+            candidatePackages = listOf(
+                "com.imo.android.imoim",
+                "com.imo.android.imoimbeta",
+                "com.imo.android.imoimhd"
+            ),
+            aliasKey = "imo",
+            isBengali = isBengali
+        )
+    }
+
+    private fun sendSocialAppMessage(
+        param: String,
+        platformHint: String,
+        appDisplayName: String,
+        candidatePackages: List<String>,
+        aliasKey: String,
+        isBengali: Boolean
+    ): ActionExecutionResult {
+        val parts = param.split("|", limit = 2)
+        val rawRecipient = parts.getOrNull(0)?.trim().orEmpty()
+        val body = parts.getOrNull(1)?.trim().orEmpty()
+
+        if (body.isNotBlank()) {
+            val autoReply = NotificationReplyStore.sendAutoReply(
+                context = context,
+                platformHint = platformHint,
+                recipientQuery = rawRecipient,
+                replyText = body
+            )
+            if (autoReply.sentAutomatically) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) {
+                        "$appDisplayName-এ ${autoReply.matchedSender}-কে মেসেজটি নিজে থেকেই পাঠানো হয়েছে।"
+                    } else {
+                        "Sent your $appDisplayName reply automatically to ${autoReply.matchedSender}."
+                    }
+                )
+            }
+        }
+
+        val pm = context.packageManager
+        val resolvedPkg = candidatePackages.firstOrNull { pkg ->
+            runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+        } ?: findLauncherAppMatch(aliasKey)?.activityInfo?.packageName
+
+        if (resolvedPkg == null) {
+            return ActionExecutionResult(
+                false,
+                if (isBengali) "ফোনে $appDisplayName অ্যাপটি ইনস্টল করা নেই।"
+                else "$appDisplayName is not installed on this device."
+            )
+        }
+
+        if (body.isNotBlank()) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, body)
+                setPackage(resolvedPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (pm.resolveActivity(sendIntent, 0) != null) {
+                val started = runCatching {
+                    context.startActivity(sendIntent)
+                    true
+                }.getOrDefault(false)
+                if (started) {
+                    return ActionExecutionResult(
+                        true,
+                        if (isBengali) {
+                            val targetNote = if (rawRecipient.isNotBlank()) "'$rawRecipient' বেছে নিয়ে " else "কাকে পাঠাবেন নির্বাচন করে "
+                            "$appDisplayName খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—${targetNote}Send চাপুন।"
+                        } else {
+                            "Opened $appDisplayName with '$body' ready—select the recipient and tap Send."
+                        }
+                    )
+                }
+            }
+        }
+
+        val launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (launchIntent != null) {
+            if (body.isNotBlank()) {
+                runCatching {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Jarvis Message", body))
+                }
+            }
+            context.startActivity(launchIntent)
+            ActionExecutionResult(
+                true,
+                if (isBengali) {
+                    if (body.isNotBlank()) {
+                        "$appDisplayName খোলা হয়েছে। মেসেজ '$body' ক্লিপবোর্ডে কপি আছে—চ্যাটে পেস্ট করে Send চাপুন।"
+                    } else {
+                        "$appDisplayName খোলা হয়েছে।"
+                    }
+                } else {
+                    if (body.isNotBlank()) {
+                        "Opened $appDisplayName with your message copied to clipboard—paste and tap Send."
+                    } else {
+                        "Opened $appDisplayName."
+                    }
+                }
+            )
+        } else {
+            ActionExecutionResult(
+                false,
+                if (isBengali) "$appDisplayName খোলা যায়নি।" else "Could not open $appDisplayName."
             )
         }
     }
@@ -791,6 +1060,8 @@ class DeviceActionExecutor(private val context: Context) {
             lower.contains("display") -> Settings.ACTION_DISPLAY_SETTINGS
             lower.contains("sound") -> Settings.ACTION_SOUND_SETTINGS
             lower.contains("battery") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            lower.contains("location") || lower.contains("gps") || lower.contains("লোকেশন") ->
+                Settings.ACTION_LOCATION_SOURCE_SETTINGS
             lower.contains("wifi") || lower.contains("wi-fi") -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     Settings.Panel.ACTION_WIFI
@@ -812,6 +1083,53 @@ class DeviceActionExecutor(private val context: Context) {
                 false,
                 if (isBengali) "সেটিংস খোলা যায়নি।" else "Could not open settings."
             )
+        }
+    }
+
+    private fun adjustVolume(direction: Int, isBengali: Boolean): ActionExecutionResult {
+        return runCatching {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                direction,
+                AudioManager.FLAG_SHOW_UI
+            )
+            val msg = when (direction) {
+                AudioManager.ADJUST_RAISE -> if (isBengali) "বস, ভলিউম বাড়ানো হয়েছে।" else "Turned volume up, Boss."
+                AudioManager.ADJUST_LOWER -> if (isBengali) "বস, ভলিউম কমানো হয়েছে।" else "Turned volume down, Boss."
+                else -> if (isBengali) "বস, মিডিয়া সাউন্ড মিউট করা হয়েছে।" else "Muted media volume, Boss."
+            }
+            ActionExecutionResult(true, msg)
+        }.getOrElse {
+            ActionExecutionResult(
+                false,
+                if (isBengali) "ভলিউম পরিবর্তন করা যায়নি।" else "Could not adjust volume."
+            )
+        }
+    }
+
+    private fun openCamera(param: String, isBengali: Boolean): ActionExecutionResult {
+        val wantVideo = param.lowercase(Locale.ROOT).let {
+            it.contains("video") || it.contains("ভিডিও")
+        }
+        val action = if (wantVideo) {
+            MediaStore.INTENT_ACTION_VIDEO_CAMERA
+        } else {
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
+        }
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return runCatching {
+            context.startActivity(intent)
+            ActionExecutionResult(
+                true,
+                if (isBengali) {
+                    if (wantVideo) "ভিডিও ক্যামেরা খোলা হয়েছে বস।" else "ক্যামেরা খোলা হয়েছে বস।"
+                } else {
+                    if (wantVideo) "Opened video camera, Boss." else "Opened camera, Boss."
+                }
+            )
+        }.getOrElse {
+            openInstalledApp("camera", isBengali)
         }
     }
 

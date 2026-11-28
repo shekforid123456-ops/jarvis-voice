@@ -31,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -72,11 +74,23 @@ fun JarvisOrb(
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (status == AssistantStatus.THINKING) 2400 else 9000,
+                durationMillis = if (status == AssistantStatus.THINKING) 2200 else 9000,
                 easing = LinearEasing
             )
         ),
         label = "rotation_deg"
+    )
+
+    val counterRotationDeg by infiniteTransition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (status == AssistantStatus.THINKING) 3200 else 13000,
+                easing = LinearEasing
+            )
+        ),
+        label = "counter_rotation_deg"
     )
 
     val smoothedRms by animateFloatAsState(
@@ -146,8 +160,8 @@ fun JarvisOrb(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryAccent.copy(alpha = 0.24f + smoothedRms * 0.18f),
-                        primaryAccent.copy(alpha = 0.04f),
+                        primaryAccent.copy(alpha = 0.28f + smoothedRms * 0.18f),
+                        primaryAccent.copy(alpha = 0.06f),
                         Color.Transparent
                     ),
                     center = center,
@@ -158,15 +172,52 @@ fun JarvisOrb(
             )
 
             // Outer acoustic ring
+            val outerRingR = maxR * 0.74f + breathe + dynamicBoost
             drawCircle(
-                color = primaryAccent.copy(alpha = 0.35f),
-                radius = maxR * 0.72f + breathe + dynamicBoost,
+                color = primaryAccent.copy(alpha = 0.30f),
+                radius = outerRingR,
                 center = center,
-                style = Stroke(width = 2.dp.toPx())
+                style = Stroke(width = 1.6.dp.toPx())
+            )
+
+            // Dual counter-rotating HUD arcs
+            val outerArcR = maxR * 0.80f + dynamicBoost * 0.65f
+            val outerArcOffset = Offset(center.x - outerArcR, center.y - outerArcR)
+            val outerArcSize = Size(outerArcR * 2f, outerArcR * 2f)
+            drawArc(
+                color = primaryAccent.copy(alpha = 0.72f),
+                startAngle = rotationDeg,
+                sweepAngle = 72f,
+                useCenter = false,
+                topLeft = outerArcOffset,
+                size = outerArcSize,
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = secondaryAccent.copy(alpha = 0.55f),
+                startAngle = rotationDeg + 180f,
+                sweepAngle = 54f,
+                useCenter = false,
+                topLeft = outerArcOffset,
+                size = outerArcSize,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            val innerArcR = maxR * 0.54f + breathe * 0.4f
+            val innerArcOffset = Offset(center.x - innerArcR, center.y - innerArcR)
+            val innerArcSize = Size(innerArcR * 2f, innerArcR * 2f)
+            drawArc(
+                color = secondaryAccent.copy(alpha = 0.65f),
+                startAngle = counterRotationDeg,
+                sweepAngle = 105f,
+                useCenter = false,
+                topLeft = innerArcOffset,
+                size = innerArcSize,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
             )
 
             // Rotating segmented HUD arc dots
-            val orbitRadius = maxR * 0.62f + dynamicBoost * 0.5f
+            val orbitRadius = maxR * 0.63f + dynamicBoost * 0.5f
             val dotCount = 12
             for (i in 0 until dotCount) {
                 val angleRad = Math.toRadians((rotationDeg + i * (360f / dotCount)).toDouble())
@@ -174,7 +225,7 @@ fun JarvisOrb(
                 val dy = center.y + (orbitRadius * sin(angleRad)).toFloat()
                 val dotRadius = if (i % 3 == 0) 3.dp.toPx() else 1.8.dp.toPx()
                 drawCircle(
-                    color = if (i % 2 == 0) primaryAccent.copy(alpha = 0.8f) else secondaryAccent.copy(alpha = 0.55f),
+                    color = if (i % 2 == 0) primaryAccent.copy(alpha = 0.85f) else secondaryAccent.copy(alpha = 0.55f),
                     radius = dotRadius,
                     center = Offset(dx, dy)
                 )
@@ -185,8 +236,8 @@ fun JarvisOrb(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryAccent.copy(alpha = 0.92f),
-                        secondaryAccent.copy(alpha = 0.75f),
+                        primaryAccent.copy(alpha = 0.94f),
+                        secondaryAccent.copy(alpha = 0.78f),
                         primaryAccent.copy(alpha = 0.25f)
                     ),
                     center = center,
@@ -194,6 +245,14 @@ fun JarvisOrb(
                 ),
                 radius = coreRadius,
                 center = center
+            )
+
+            // Specular core rim highlight
+            drawCircle(
+                color = Color.White.copy(alpha = 0.28f),
+                radius = coreRadius * 0.96f,
+                center = center,
+                style = Stroke(width = 1.2.dp.toPx())
             )
         }
 

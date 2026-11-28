@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -53,6 +55,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class MemoryFilter {
+    ALL, RULES, FACTS, NOTES
+}
+
 @Composable
 fun MemoryLearningScreen(
     uiState: JarvisUiState,
@@ -63,6 +69,16 @@ fun MemoryLearningScreen(
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
     var showAddDialog by remember { mutableStateOf(false) }
+    var selectedFilter by remember { mutableStateOf(MemoryFilter.ALL) }
+
+    val filteredMemories = remember(uiState.memories, selectedFilter) {
+        when (selectedFilter) {
+            MemoryFilter.ALL -> uiState.memories
+            MemoryFilter.RULES -> uiState.memories.filter { it.memoryCategory == MemoryCategory.CORRECTION_RULE }
+            MemoryFilter.FACTS -> uiState.memories.filter { it.memoryCategory == MemoryCategory.USER_FACT }
+            MemoryFilter.NOTES -> uiState.memories.filter { it.memoryCategory == MemoryCategory.REMINDER_NOTE }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -154,7 +170,29 @@ fun MemoryLearningScreen(
             Text(if (isBn) "নতুন নিয়ম, তথ্য বা নোট শেখান" else "Teach Jarvis a Rule or Fact")
         }
 
-        if (uiState.memories.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val filters = listOf(
+                MemoryFilter.ALL to (if (isBn) "সব (${uiState.memories.size})" else "All (${uiState.memories.size})"),
+                MemoryFilter.RULES to (if (isBn) "শেখা নিয়ম" else "Rules"),
+                MemoryFilter.FACTS to (if (isBn) "ব্যক্তিগত তথ্য" else "Facts"),
+                MemoryFilter.NOTES to (if (isBn) "নোট" else "Notes")
+            )
+            filters.forEach { (filter, label) ->
+                FilterChip(
+                    selected = selectedFilter == filter,
+                    onClick = { selectedFilter = filter },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("memory_filter_${filter.name.lowercase()}")
+                )
+            }
+        }
+
+        if (filteredMemories.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -173,7 +211,11 @@ fun MemoryLearningScreen(
                         modifier = Modifier.size(52.dp)
                     )
                     Text(
-                        text = if (isBn) "এখনো কোনো স্থায়ী নিয়ম শেখানো হয়নি" else "No saved rules or facts yet",
+                        text = if (uiState.memories.isEmpty()) {
+                            if (isBn) "এখনো কোনো স্থায়ী নিয়ম শেখানো হয়নি" else "No saved rules or facts yet"
+                        } else {
+                            if (isBn) "এই বিভাগে এখনো কোনো স্মৃতি নেই" else "No memories in this category yet"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center
                     )
@@ -195,7 +237,7 @@ fun MemoryLearningScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                items(uiState.memories, key = { it.id }) { mem ->
+                items(filteredMemories, key = { it.id }) { mem ->
                     MemoryItemCard(
                         memory = mem,
                         isBn = isBn,
