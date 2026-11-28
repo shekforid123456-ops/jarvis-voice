@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EventType
 import com.example.ui.JarvisUiState
+import com.example.voice.VoicePipeline
 
 @Composable
 fun ControlsScreen(
@@ -170,16 +171,35 @@ fun ControlsScreen(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (isBn) "জার্ভিসের AI কণ্ঠ" else "Jarvis AI Voice",
+                        text = if (isBn) "জার্ভিসের কণ্ঠ (ছেলে / মেয়ে)" else "Jarvis Voice (Male / Female)",
                         style = MaterialTheme.typography.bodyLarge
                     )
+                    val isFemaleSelected = VoicePipeline.isFemaleVoice(uiState.preferences.voiceName)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isFemaleSelected,
+                            onClick = {
+                                if (isFemaleSelected) onVoiceSelect("Orus")
+                            },
+                            label = { Text(if (isBn) "ছেলের কণ্ঠ (Male)" else "Male Voice") },
+                            modifier = Modifier.testTag("voice_gender_male")
+                        )
+                        FilterChip(
+                            selected = isFemaleSelected,
+                            onClick = {
+                                if (!isFemaleSelected) onVoiceSelect("Aoede")
+                            },
+                            label = { Text(if (isBn) "মেয়ের কণ্ঠ (Female)" else "Female Voice") },
+                            modifier = Modifier.testTag("voice_gender_female")
+                        )
+                    }
                     val voices = listOf(
-                        "Orus" to (if (isBn) "গম্ভীর (Orus)" else "Orus (Firm)"),
-                        "Charon" to (if (isBn) "স্পষ্ট (Charon)" else "Charon (Clear)"),
-                        "Puck" to (if (isBn) "প্রাণবন্ত (Puck)" else "Puck (Upbeat)"),
-                        "Aoede" to (if (isBn) "মৃদু (Aoede)" else "Aoede (Breezy)")
+                        "Orus" to (if (isBn) "গম্ভীর ছেলে (Orus)" else "Orus (Deep Male)"),
+                        "Charon" to (if (isBn) "স্পষ্ট ছেলে (Charon)" else "Charon (Clear Male)"),
+                        "Aoede" to (if (isBn) "মৃদু মেয়ে (Aoede)" else "Aoede (Warm Female)"),
+                        "Kore" to (if (isBn) "উজ্জ্বল মেয়ে (Kore)" else "Kore (Bright Female)")
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         voices.take(2).forEach { (id, label) ->

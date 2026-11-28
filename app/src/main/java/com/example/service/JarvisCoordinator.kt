@@ -187,7 +187,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             if (existing.isEmpty()) {
                 memoryRepository.appendChatMessage(
                     isUser = false,
-                    text = "আসসালামু আলাইকুম! আমি জার্ভিস। আপনার কথা, কল ও মেসেজ আমি মনে রাখব—আর ফোন লক থাকলেও \"জার্ভিস\" বললে উত্তর দেব। জিজ্ঞেস করুন: \"কী খবর?\" বা \"কে ফোন দিয়েছে?\"।",
+                    text = "আসসালামু আলাইকুম বস! আমি জার্ভিস। আপনার কথা, কল ও মেসেজ আমি মনে রাখব—আর ফোন লক থাকলেও \"জার্ভিস\" বললে উত্তর দেব। জিজ্ঞেস করুন: \"কী খবর?\" বা \"কে ফোন দিয়েছে?\"।",
                     tagLabel = "MEMORY ACTIVE"
                 )
             }
@@ -304,9 +304,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private fun greetWithSalamAndListen(localeCode: String) {
         val isBn = localeCode.startsWith("bn")
         val greeting = if (isBn) {
-            "আসসালামু আলাইকুম! আমি জার্ভিস। আপনাকে কীভাবে সাহায্য করতে পারি?"
+            "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
         } else {
-            "Assalamu Alaikum! I am Jarvis. How can I help you?"
+            "Assalamu Alaikum Boss, how can I help you?"
         }
         scope.launch {
             memoryRepository.appendChatMessage(
@@ -459,6 +459,19 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         }
     }
 
+    private fun isPureWakeCall(text: String): Boolean {
+        val normalized = text.trim()
+            .lowercase(java.util.Locale.ROOT)
+            .trimEnd('?', '!', '।', '.', ',')
+            .trim()
+        val pureCalls = setOf(
+            "জার্ভিস", "জারভিস", "জার্বিস", "যারভিস", "যার বিষ", "ও জার্ভিস",
+            "হেই জার্ভিস", "হে জার্ভিস", "হ্যালো জার্ভিস", "হাই জার্ভিস",
+            "jarvis", "hey jarvis", "hi jarvis", "hello jarvis", "ok jarvis"
+        )
+        return normalized in pureCalls
+    }
+
     fun submitUserInput(rawText: String) {
         val userText = rawText.trim()
         if (userText.isEmpty() || _isThinking.value) return
@@ -467,6 +480,26 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         _errorMessage.value = null
         _batteryPercent.value = actionExecutor.getBatteryPercentage()
         acquireInteractionWakeLock()
+
+        if (isPureWakeCall(userText)) {
+            val localeCode = uiState.value.preferences.languageCode
+            val isBn = localeCode.startsWith("bn")
+            val greeting = if (isBn) {
+                "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
+            } else {
+                "Assalamu Alaikum Boss, how can I help you?"
+            }
+            scope.launch {
+                memoryRepository.appendChatMessage(isUser = true, text = userText)
+                memoryRepository.appendChatMessage(
+                    isUser = false,
+                    text = greeting,
+                    tagLabel = "WAKE GREETING"
+                )
+                speakReply(greeting, followUp = true)
+            }
+            return
+        }
 
         scope.launch {
             memoryRepository.appendChatMessage(isUser = true, text = userText)
@@ -634,6 +667,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     result.flashlightState?.let { _isFlashlightOn.value = it }
                     if (typeToRun == DeviceActionType.BATTERY_STATUS ||
                         typeToRun == DeviceActionType.DEVICE_TIME_DATE ||
+                        typeToRun == DeviceActionType.SEARCH_IN_APP ||
+                        typeToRun == DeviceActionType.SEARCH_GALLERY_PHOTOS ||
+                        typeToRun == DeviceActionType.SEND_WHATSAPP_MESSAGE ||
+                        typeToRun == DeviceActionType.OPEN_APP ||
                         !result.success
                     ) {
                         if (result.message.isNotBlank()) {
@@ -769,8 +806,24 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     }
 
     fun setVoiceName(voiceName: String) {
+        val prefs = uiState.value.preferences
+        val changed = prefs.voiceName != voiceName
         voicePipeline.setVoiceName(voiceName)
-        scope.launch { preferencesRepository.setVoiceName(voiceName) }
+        scope.launch {
+            preferencesRepository.setVoiceName(voiceName)
+            if (changed && prefs.speakReplies && !_isThinking.value && !voicePipeline.isListening.value) {
+                val isBn = prefs.languageCode.startsWith("bn")
+                val isFemale = VoicePipeline.isFemaleVoice(voiceName)
+                val preview = if (isBn) {
+                    if (isFemale) "হ্যালো বস, এখন থেকে আমি মেয়ের কণ্ঠে কথা বলবো।"
+                    else "হ্যালো বস, এখন থেকে আমি ছেলের কণ্ঠে কথা বলবো।"
+                } else {
+                    if (isFemale) "Hello Boss, I will now speak in a female voice."
+                    else "Hello Boss, I will now speak in a male voice."
+                }
+                speakReply(preview, followUp = false)
+            }
+        }
     }
 
     fun openNotificationListenerSettings() {

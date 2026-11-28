@@ -3,9 +3,11 @@ package com.example.actions
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
@@ -14,6 +16,7 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -27,6 +30,8 @@ import java.util.Locale
 enum class DeviceActionType {
     NONE,
     OPEN_APP,
+    SEARCH_IN_APP,
+    SEARCH_GALLERY_PHOTOS,
     FLASHLIGHT_ON,
     FLASHLIGHT_OFF,
     SET_ALARM,
@@ -57,6 +62,8 @@ class DeviceActionExecutor(private val context: Context) {
         return when (actionType) {
             DeviceActionType.NONE -> ActionExecutionResult(true, "")
             DeviceActionType.OPEN_APP -> openInstalledApp(param, isBengali)
+            DeviceActionType.SEARCH_IN_APP -> searchInsideApp(param, isBengali)
+            DeviceActionType.SEARCH_GALLERY_PHOTOS -> searchGalleryPhotos(param, isBengali)
             DeviceActionType.FLASHLIGHT_ON -> setFlashlight(true, isBengali)
             DeviceActionType.FLASHLIGHT_OFF -> setFlashlight(false, isBengali)
             DeviceActionType.SET_ALARM -> setAlarm(param, isBengali)
@@ -98,7 +105,8 @@ class DeviceActionExecutor(private val context: Context) {
     private fun readDateTime(isBengali: Boolean): ActionExecutionResult {
         val now = Date()
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
-        val dateFmt = SimpleDateFormat("EEEE, dd MMMM yyyy", if (isBengali) Locale("bn", "BD") else Locale.US)
+        val bnLocale = Locale.Builder().setLanguage("bn").setRegion("BD").build()
+        val dateFmt = SimpleDateFormat("EEEE, dd MMMM yyyy", if (isBengali) bnLocale else Locale.US)
         val msg = if (isBengali) {
             "এখন সময় ${timeFmt.format(now)}, আর আজ ${dateFmt.format(now)}।"
         } else {
@@ -108,17 +116,8 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     private fun openInstalledApp(appQuery: String, isBengali: Boolean): ActionExecutionResult {
-        val normalized = normalizeAppAlias(appQuery)
         val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        val match = apps.firstOrNull { resolveInfo ->
-            val label = resolveInfo.loadLabel(pm).toString().lowercase()
-            val pkg = resolveInfo.activityInfo.packageName.lowercase()
-            label.contains(normalized) || pkg.contains(normalized)
-        }
+        val match = findLauncherAppMatch(appQuery)
 
         if (match != null) {
             val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
@@ -139,27 +138,286 @@ class DeviceActionExecutor(private val context: Context) {
         )
     }
 
-    private fun normalizeAppAlias(raw: String): String {
-        val q = raw.trim().lowercase()
+    private fun searchGalleryPhotos(query: String, isBengali: Boolean): ActionExecutionResult {
+        val cleanQuery = query.trim()
+        val pm = context.packageManager
+        val googlePhotosPkg = "com.google.android.apps.photos"
+        val hasGooglePhotos = runCatching {
+            pm.getLaunchIntentForPackage(googlePhotosPkg) != null
+        }.getOrDefault(false)
+
+        if (cleanQuery.isNotBlank() && hasGooglePhotos) {
+            val searchIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://photos.google.com/search/${Uri.encode(cleanQuery)}")
+            ).apply {
+                setPackage(googlePhotosPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = runCatching {
+                context.startActivity(searchIntent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) "Google Photos-এ '$cleanQuery' খুঁজে দেখানো হচ্ছে।"
+                    else "Searching Google Photos for '$cleanQuery'."
+                )
+            }
+        }
+
+        val galleryMatch = findLauncherAppMatch("gallery") ?: findLauncherAppMatch("photos")
+        if (galleryMatch != null) {
+            val pkg = galleryMatch.activityInfo.packageName
+            val appName = galleryMatch.loadLabel(pm).toString()
+
+            if (cleanQuery.isNotBlank()) {
+                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (pm.resolveActivity(searchIntent, 0) != null) {
+                    val started = runCatching {
+                        context.startActivity(searchIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (started) {
+                        return ActionExecutionResult(
+                            true,
+                            if (isBengali) "$appName-এ '$cleanQuery' খোঁজা হচ্ছে।"
+                            else "Searching $appName for '$cleanQuery'."
+                        )
+                    }
+                }
+            }
+
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null) {
+                context.startActivity(launchIntent)
+                val msg = if (cleanQuery.isBlank()) {
+                    if (isBengali) "$appName খোলা হয়েছে।" else "Opened $appName."
+                } else {
+                    if (isBengali) {
+                        "$appName খোলা হয়েছে। এই লোকাল গ্যালারি অ্যাপটি বাইরে থেকে সরাসরি '$cleanQuery' সার্চ সাপোর্ট না করলে গ্যালারির সার্চ বা অ্যালবাম থেকে দেখে নিন।"
+                    } else {
+                        "Opened $appName. If this local gallery app doesn't support external keyword search, please use its search bar for '$cleanQuery'."
+                    }
+                }
+                return ActionExecutionResult(true, msg)
+            }
+        }
+
+        return ActionExecutionResult(
+            false,
+            if (isBengali) "ফোনে গ্যালারি বা ফটোস অ্যাপ পাওয়া যায়নি।" else "No Gallery or Photos app was found on this device."
+        )
+    }
+
+    private fun searchInsideApp(param: String, isBengali: Boolean): ActionExecutionResult {
+        val parts = param.split("|", limit = 2)
+        val rawApp = parts.getOrNull(0)?.trim().orEmpty()
+        val query = parts.getOrNull(1)?.trim().orEmpty()
+
+        if (rawApp.isBlank() && query.isNotBlank()) {
+            return webSearch(query, isBengali)
+        }
+        if (query.isBlank()) {
+            return openInstalledApp(rawApp, isBengali)
+        }
+
+        val lowerApp = rawApp.lowercase(Locale.ROOT)
         return when {
-            q.contains("ইউটিউব") || q.contains("youtube") -> "youtube"
-            q.contains("হোয়াটসঅ্যাপ") || q.contains("হোয়াটসঅ্যাপ") || q.contains("whatsapp") -> "whatsapp"
-            q.contains("ফেসবুক") || q.contains("facebook") -> "facebook"
-            q.contains("মেসেঞ্জার") || q.contains("messenger") -> "orca"
-            q.contains("ইনস্টাগ্রাম") || q.contains("instagram") -> "instagram"
-            q.contains("টিকটক") || q.contains("tiktok") -> "tiktok"
-            q.contains("গ্যালারি") || q.contains("ফটো") || q.contains("gallery") || q.contains("photos") -> "photos"
-            q.contains("জিমেইল") || q.contains("ইমেইল") || q.contains("gmail") -> "gmail"
-            q.contains("প্লে স্টোর") || q.contains("play store") -> "vending"
-            q.contains("ক্যামেরা") || q.contains("camera") -> "camera"
-            q.contains("ম্যাপ") || q.contains("map") -> "maps"
-            q.contains("ক্রোম") || q.contains("ব্রাউজার") || q.contains("chrome") -> "chrome"
-            q.contains("সেটিংস") || q.contains("setting") -> "settings"
-            q.contains("ক্যালকুলেটর") || q.contains("calculator") -> "calculator"
-            q.contains("ঘড়ি") || q.contains("অ্যালার্ম") || q.contains("clock") -> "clock"
-            q.contains("মেসেজ") || q.contains("এসএমএস") || q.contains("messages") -> "messaging"
-            q.contains("ফোন") || q.contains("কল") || q.contains("phone") -> "dialer"
-            else -> q
+            lowerApp.contains("গ্যালারি") || lowerApp.contains("ফটো") ||
+                lowerApp.contains("gallery") || lowerApp.contains("photos") ->
+                searchGalleryPhotos(query, isBengali)
+
+            lowerApp.contains("ইউটিউব") || lowerApp.contains("youtube") ->
+                youtubeSearch(query, isBengali)
+
+            lowerApp.contains("ম্যাপ") || lowerApp.contains("map") ->
+                openNavigation(query, isBengali)
+
+            lowerApp.contains("প্লে স্টোর") || lowerApp.contains("play store") || lowerApp.contains("vending") ->
+                playStoreSearch(query, isBengali)
+
+            lowerApp.contains("ক্রোম") || lowerApp.contains("chrome") ||
+                lowerApp.contains("গুগল") || lowerApp.contains("google") ||
+                lowerApp.contains("ব্রাউজার") || lowerApp.contains("browser") ->
+                webSearch(query, isBengali)
+
+            lowerApp.contains("সেটিংস") || lowerApp.contains("setting") ->
+                openSettings(query, isBengali)
+
+            lowerApp.contains("হোয়াটসঅ্যাপ") || lowerApp.contains("হোয়াটসঅ্যাপ") || lowerApp.contains("whatsapp") ->
+                sendWhatsAppMessage("|$query", isBengali)
+
+            else -> executeGenericInAppSearch(rawApp, query, isBengali)
+        }
+    }
+
+    private fun executeGenericInAppSearch(
+        appQuery: String,
+        searchQuery: String,
+        isBengali: Boolean
+    ): ActionExecutionResult {
+        val pm = context.packageManager
+        val match = findLauncherAppMatch(appQuery)
+            ?: return ActionExecutionResult(
+                false,
+                if (isBengali) "'$appQuery' অ্যাপটি ফোনে খুঁজে পাওয়া যায়নি।"
+                else "Couldn't find '$appQuery' on this device."
+            )
+
+        val pkg = match.activityInfo.packageName
+        val appName = match.loadLabel(pm).toString()
+
+        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage(pkg)
+            putExtra(SearchManager.QUERY, searchQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (pm.resolveActivity(searchIntent, 0) != null) {
+            val started = runCatching {
+                context.startActivity(searchIntent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) "$appName অ্যাপে '$searchQuery' খোঁজা হচ্ছে।"
+                    else "Searching inside $appName for '$searchQuery'."
+                )
+            }
+        }
+
+        val mediaSearchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage(pkg)
+            putExtra(SearchManager.QUERY, searchQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (pm.resolveActivity(mediaSearchIntent, 0) != null) {
+            val started = runCatching {
+                context.startActivity(mediaSearchIntent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) "$appName অ্যাপে '$searchQuery' খুঁজে চালু করা হচ্ছে।"
+                    else "Searching and playing '$searchQuery' in $appName."
+                )
+            }
+        }
+
+        val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launchIntent != null) {
+            runCatching {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Jarvis Search", searchQuery))
+            }
+            context.startActivity(launchIntent)
+            return ActionExecutionResult(
+                true,
+                if (isBengali) {
+                    "$appName খোলা হয়েছে। অ্যাপটি সরাসরি বাইরে থেকে সার্চ সাপোর্ট না করলে '$searchQuery' ক্লিপবোর্ডে কপি করে দিয়েছি—সার্চ বক্সে পেস্ট করুন।"
+                } else {
+                    "Opened $appName. If it doesn't support external search intents, '$searchQuery' has been copied to your clipboard to paste in the search bar."
+                }
+            )
+        }
+
+        return ActionExecutionResult(
+            false,
+            if (isBengali) "$appName খোলা যায়নি।" else "Could not open $appName."
+        )
+    }
+
+    private fun playStoreSearch(query: String, isBengali: Boolean): ActionExecutionResult {
+        val marketIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("market://search?q=${Uri.encode(query)}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/search?q=${Uri.encode(query)}&c=apps")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(marketIntent)
+            ActionExecutionResult(
+                true,
+                if (isBengali) "Play Store-এ '$query' খোঁজা হচ্ছে।" else "Searching Play Store for '$query'."
+            )
+        }.getOrElse {
+            runCatching {
+                context.startActivity(webIntent)
+                ActionExecutionResult(
+                    true,
+                    if (isBengali) "Play Store-এ '$query' খোঁজা হচ্ছে।" else "Searching Play Store for '$query'."
+                )
+            }.getOrElse {
+                ActionExecutionResult(
+                    false,
+                    if (isBengali) "Play Store খোলা যায়নি।" else "Could not open Play Store."
+                )
+            }
+        }
+    }
+
+    private fun findLauncherAppMatch(appQuery: String): ResolveInfo? {
+        val candidates = normalizeAppAliases(appQuery)
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        for (candidate in candidates) {
+            val match = apps.firstOrNull { resolveInfo ->
+                val label = resolveInfo.loadLabel(pm).toString().lowercase(Locale.ROOT)
+                val pkg = resolveInfo.activityInfo.packageName.lowercase(Locale.ROOT)
+                label.contains(candidate) || pkg.contains(candidate)
+            }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun normalizeAppAliases(raw: String): List<String> {
+        val q = raw.trim().lowercase(Locale.ROOT)
+        return when {
+            q.contains("ইউটিউব") || q.contains("youtube") -> listOf("youtube")
+            q.contains("হোয়াটসঅ্যাপ") || q.contains("হোয়াটসঅ্যাপ") || q.contains("whatsapp") -> listOf("whatsapp")
+            q.contains("ফেসবুক") || q.contains("facebook") -> listOf("facebook", "katana", "lite")
+            q.contains("মেসেঞ্জার") || q.contains("messenger") -> listOf("messenger", "orca")
+            q.contains("ইনস্টাগ্রাম") || q.contains("instagram") -> listOf("instagram")
+            q.contains("টেলিগ্রাম") || q.contains("telegram") -> listOf("telegram")
+            q.contains("ইমো") || q.contains("imo") -> listOf("imo")
+            q.contains("টিকটক") || q.contains("tiktok") -> listOf("tiktok", "musically")
+            q.contains("স্পটিফাই") || q.contains("spotify") -> listOf("spotify")
+            q.contains("গ্যালারি") || q.contains("gallery") -> listOf("gallery", "photos", "miui.gallery", "gallery3d", "album")
+            q.contains("ফটো") || q.contains("photos") -> listOf("photos", "gallery", "miui.gallery", "gallery3d")
+            q.contains("জিমেইল") || q.contains("ইমেইল") || q.contains("gmail") -> listOf("gmail")
+            q.contains("প্লে স্টোর") || q.contains("play store") -> listOf("play store", "vending")
+            q.contains("ক্যামেরা") || q.contains("camera") -> listOf("camera")
+            q.contains("ম্যাপ") || q.contains("map") -> listOf("maps")
+            q.contains("ক্রোম") || q.contains("ব্রাউজার") || q.contains("chrome") -> listOf("chrome", "browser")
+            q.contains("সেটিংস") || q.contains("setting") -> listOf("settings")
+            q.contains("ক্যালকুলেটর") || q.contains("calculator") -> listOf("calculator")
+            q.contains("ঘড়ি") || q.contains("অ্যালার্ম") || q.contains("clock") -> listOf("clock", "deskclock")
+            q.contains("ফাইল") || q.contains("file") -> listOf("files", "filemanager", "documentsui")
+            q.contains("মেসেজ") || q.contains("এসএমএস") || q.contains("messages") -> listOf("messaging", "messages", "mms")
+            q.contains("কন্টাক্ট") || q.contains("contact") -> listOf("contacts")
+            q.contains("ফোন") || q.contains("কল") || q.contains("phone") -> listOf("dialer", "phone")
+            else -> listOf(q)
         }
     }
 
@@ -361,17 +619,63 @@ class DeviceActionExecutor(private val context: Context) {
         val digits = rawRecipient.filter { it.isDigit() || it == '+' }
         val resolved = if (digits.length >= 6) digits else lookupContactNumber(rawRecipient).orEmpty()
 
-        val url = if (resolved.isNotBlank()) {
-            "https://wa.me/${resolved.removePrefix("+")}?text=${Uri.encode(body)}"
-        } else {
-            "https://wa.me/?text=${Uri.encode(body)}"
+        val pm = context.packageManager
+        val whatsAppPkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pkg ->
+            runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
         }
 
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        if (resolved.isNotBlank()) {
+            val url = "https://wa.me/${resolved.removePrefix("+")}?text=${Uri.encode(body)}"
+            val directIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                if (whatsAppPkg != null) setPackage(whatsAppPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching {
+                context.startActivity(directIntent)
+                true
+            }.getOrDefault(false)
+            if (launched) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) "$rawRecipient-এর WhatsApp চ্যাটে মেসেজটি লেখা হয়েছে—Send বাটনে চাপলেই চলে যাবে।"
+                    else "Opened WhatsApp chat for $rawRecipient with your message ready—tap Send."
+                )
+            }
+        }
+
+        if (whatsAppPkg != null && body.isNotBlank()) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, body)
+                setPackage(whatsAppPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching {
+                context.startActivity(sendIntent)
+                true
+            }.getOrDefault(false)
+            if (launched) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) {
+                        if (rawRecipient.isNotBlank()) {
+                            "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—'$rawRecipient' বেছে নিয়ে Send চাপুন।"
+                        } else {
+                            "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—কাকে পাঠাবেন নির্বাচন করে Send চাপুন।"
+                        }
+                    } else {
+                        "Opened WhatsApp with '$body' ready—select the contact and tap Send."
+                    }
+                )
+            }
+        }
+
+        val fallbackUrl = "https://wa.me/?text=${Uri.encode(body)}"
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
-            context.startActivity(intent)
+            context.startActivity(fallbackIntent)
             ActionExecutionResult(
                 true,
                 if (isBengali) "WhatsApp-এ মেসেজ প্রস্তুত করা হয়েছে।" else "Opened WhatsApp message composer."

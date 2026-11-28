@@ -197,14 +197,18 @@ class VoicePipeline(private val context: Context) {
     fun setVoiceName(voiceName: String) {
         if (voiceName.isNotBlank()) {
             currentVoiceName = voiceName
+            if (ttsReady) {
+                applySystemTtsLocale(currentLocaleTag)
+            }
         }
     }
 
     private fun applySystemTtsLocale(localeTag: String) {
         val engine = tts ?: return
+        val wantFemale = isFemaleVoice(currentVoiceName)
         if (localeTag.startsWith("bn")) {
-            val bdLocale = Locale("bn", "BD")
-            val inLocale = Locale("bn", "IN")
+            val bdLocale = Locale.Builder().setLanguage("bn").setRegion("BD").build()
+            val inLocale = Locale.Builder().setLanguage("bn").setRegion("IN").build()
             val bdResult = engine.setLanguage(bdLocale)
             val hasBd = bdResult != TextToSpeech.LANG_MISSING_DATA && bdResult != TextToSpeech.LANG_NOT_SUPPORTED
             val hasIn = if (!hasBd) {
@@ -220,7 +224,8 @@ class VoicePipeline(private val context: Context) {
                     engine.voices
                         ?.filter { it.locale.language == "bn" }
                         ?.sortedWith(
-                            compareByDescending<android.speech.tts.Voice> { it.locale.country == "BD" }
+                            compareByDescending<android.speech.tts.Voice> { voiceMatchesGender(it.name, wantFemale) }
+                                .thenByDescending { it.locale.country == "BD" }
                                 .thenByDescending { it.quality }
                         )
                         ?.firstOrNull()
@@ -231,10 +236,34 @@ class VoicePipeline(private val context: Context) {
             }
         } else {
             engine.setLanguage(Locale.US)
+            val bestEnVoice = runCatching {
+                engine.voices
+                    ?.filter { it.locale.language == "en" }
+                    ?.sortedWith(
+                        compareByDescending<android.speech.tts.Voice> { voiceMatchesGender(it.name, wantFemale) }
+                            .thenByDescending { it.locale.country == "US" }
+                            .thenByDescending { it.quality }
+                    )
+                    ?.firstOrNull()
+            }.getOrNull()
+            if (bestEnVoice != null) {
+                engine.voice = bestEnVoice
+            }
             _isBengaliVoiceReady.value = true
         }
-        engine.setPitch(0.95f)
-        engine.setSpeechRate(0.96f)
+        engine.setPitch(if (wantFemale) 1.08f else 0.94f)
+        engine.setSpeechRate(1.0f)
+    }
+
+    private fun voiceMatchesGender(systemVoiceName: String, wantFemale: Boolean): Boolean {
+        val lower = systemVoiceName.lowercase(Locale.ROOT)
+        val looksFemale = lower.contains("female") || lower.contains("-f-") ||
+            lower.endsWith("f-local") || lower.endsWith("f-network") ||
+            lower.contains("bng-x-bnf") || lower.contains("bn-bd-x-ban")
+        val looksMale = lower.contains("male") || lower.contains("-m-") ||
+            lower.endsWith("m-local") || lower.endsWith("m-network") ||
+            lower.contains("bng-x-bnm")
+        return if (wantFemale) looksFemale && !looksMale else looksMale && !looksFemale
     }
 
     private fun hasRecordPermission(): Boolean {
@@ -365,7 +394,7 @@ class VoicePipeline(private val context: Context) {
                             speechStarted = true
                             speechMs = 20
                             trailingSilenceMs = 0
-                        } else if (elapsedMs >= 5500) {
+                        } else if (elapsedMs >= 4200) {
                             break
                         }
                     } else {
@@ -375,11 +404,11 @@ class VoicePipeline(private val context: Context) {
                             trailingSilenceMs = 0
                         } else {
                             trailingSilenceMs += 20
-                            if (trailingSilenceMs >= 1150 && speechMs >= 180) {
+                            if (trailingSilenceMs >= 680 && speechMs >= 160) {
                                 break
                             }
                         }
-                        if (elapsedMs >= 12_000) break
+                        if (elapsedMs >= 10_000) break
                     }
                     elapsedMs += 20
                 }
@@ -582,7 +611,7 @@ class VoicePipeline(private val context: Context) {
                         silenceMs += 20
                     }
 
-                    if ((silenceMs >= 650 && speechMs >= 160) || speechBuf.size() >= 102400) {
+                    if ((silenceMs >= 460 && speechMs >= 150) || speechBuf.size() >= 76800) {
                         val pcm = speechBuf.toByteArray()
                         if (pcm.size > 6400) {
                             return wrapPcmAsWav(pcm, CAPTURE_SAMPLE_RATE)
@@ -793,7 +822,7 @@ class VoicePipeline(private val context: Context) {
 
             try {
                 val model = getOrCreateTtsModel(voice)
-                withTimeout(24_000L) {
+                withTimeout(14_000L) {
                     model.generateContentStream(text).collect { chunk ->
                         val parts = chunk.candidates.firstOrNull()?.content?.parts.orEmpty()
                         for (part in parts) {
@@ -803,9 +832,10 @@ class VoicePipeline(private val context: Context) {
 
                                 if (track == null) {
                                     sampleRate = parseSampleRate(part.mimeType) ?: TTS_SAMPLE_RATE
-                                    track = createStreamingAudioTrack(sampleRate)
-                                    activeAudioTrack = track
-                                    track?.play()
+                                    val newTrack = createStreamingAudioTrack(sampleRate)
+                                    track = newTrack
+                                    activeAudioTrack = newTrack
+                                    newTrack.play()
                                 }
 
                                 val currentTrack = track ?: continue
@@ -827,11 +857,11 @@ class VoicePipeline(private val context: Context) {
                     }
                 }
 
-                if (receivedAnyAudio && track != null) {
-                    val currentTrack = track!!
+                val currentTrack = track
+                if (receivedAnyAudio && currentTrack != null) {
                     runCatching { currentTrack.stop() }
                     val expectedDurationMs = (totalFramesWritten * 1000L) / max(sampleRate, 8000)
-                    val waitDeadline = System.currentTimeMillis() + expectedDurationMs + 800L
+                    val waitDeadline = System.currentTimeMillis() + expectedDurationMs + 600L
                     while (isActive && System.currentTimeMillis() < waitDeadline) {
                         val head = runCatching { currentTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL }
                             .getOrDefault(totalFramesWritten)
@@ -1287,6 +1317,14 @@ class VoicePipeline(private val context: Context) {
                 tts?.shutdown()
             }
             tts = null
+        }
+    }
+
+    companion object {
+        private val FEMALE_VOICES = setOf("Aoede", "Kore", "Leda", "Zephyr")
+
+        fun isFemaleVoice(voiceName: String): Boolean {
+            return FEMALE_VOICES.any { it.equals(voiceName.trim(), ignoreCase = true) }
         }
     }
 }

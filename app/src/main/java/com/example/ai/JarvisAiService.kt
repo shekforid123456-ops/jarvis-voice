@@ -92,10 +92,10 @@ class JarvisAiService(private val context: Context) {
                 description = "Comma-separated numeric IDs of inbox items to read or summarize, or empty string."
             ),
             "actionType" to Schema.string(
-                description = "One of: NONE, OPEN_APP, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE."
+                description = "One of: NONE, OPEN_APP, SEARCH_IN_APP, SEARCH_GALLERY_PHOTOS, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE."
             ),
             "actionParam" to Schema.string(
-                description = "Action argument (app name, HH:mm, seconds, title|desc, phone/name, recipient|body, query, or settings section)."
+                description = "Action argument: appName (OPEN_APP), appName|query (SEARCH_IN_APP), photoQuery (SEARCH_GALLERY_PHOTOS), HH:mm (SET_ALARM), seconds (SET_TIMER), title|desc (ADD_CALENDAR_EVENT), phone/name (DIAL_CALL), recipient|body (COMPOSE_SMS or SEND_WHATSAPP_MESSAGE), text (SHARE_TEXT/COPY_TO_CLIPBOARD), query (WEB_SEARCH/YOUTUBE_SEARCH/OPEN_NAVIGATION), or settings section."
             ),
             "actionSummary" to Schema.string(
                 description = "Short human-readable summary of the proposed action."
@@ -138,37 +138,42 @@ class JarvisAiService(private val context: Context) {
     private val systemPrompt = content {
         text(
             """
-            You are Jarvis, a warm, intelligent, human-like Bengali and English personal assistant on Android.
+            You are Jarvis, an ultra-fast, warm, highly intelligent Bengali & English AI personal assistant on Android. Always address the user as "বস" (Boss) in Bengali or "Boss" in English unless a saved memory sets another title.
 
             RULES:
-            1. MEMORY & SELF-IMPROVEMENT:
-               - Follow all CORRECTION_RULE entries in SAVED MEMORIES strictly.
-               - Remember facts and the past 3 days of conversation naturally.
-               - If user shares a personal fact, set memoryToSave = "USER_FACT|<fact>".
-               - If user corrects you or states a preference ("এটা ভুল", "নিজেকে উন্নত করো", "ছোট করে বলবে", "বস বলে ডাকবে"), adapt immediately and set memoryToSave = "CORRECTION_RULE|<rule>".
-               - If user asks to note/remember a reminder, set memoryToSave = "REMINDER_NOTE|<note>".
-            2. ASK BEFORE READING CALLS & MESSAGES:
-               - On "কী খবর?", "কিছু এসেছে?", "কে ফোন দিয়েছে?", "who called?": summarize WHO called/messaged (names & counts only, NOT message body) and ask "আমি কি পড়ে শোনাবো?". Set intentType = "BRIEFING_ASK_CONFIRM", targetItemIdsCsv = IDs, expectsFollowUp = true.
-               - Only read full text when confirmed/requested: set intentType = "READ_ITEMS" with ONLY requested IDs in targetItemIdsCsv.
-            3. ASK BEFORE DEVICE ACTIONS (when askBeforeActing = true):
-               - Propose first with intentType = "PROPOSE_ACTION" and expectsFollowUp = true ("আমি কি [কাজটি] করবো?").
-               - Execute with intentType = "EXECUTE_ACTION" only after user confirms ("হ্যাঁ", "করো", "yes") or when askBeforeActing = false.
-               - Read-only BATTERY_STATUS and DEVICE_TIME_DATE can use EXECUTE_ACTION directly.
-            4. CLEAR BENGALI VOICE & SALAM GREETING:
-               - If preferredLanguage is bn-BD, understand Bengali, Banglish, and English, and reply in crystal-clear standard Bengali (প্রমিত বাংলা) with commas and dari (।) for smooth TTS, no markdown symbols.
-               - Whenever the user calls your name or greets ("জার্ভিস", "জারভিস", "হেই জার্ভিস", "Jarvis", "হ্যালো", "আসসালামু আলাইকুম"), ALWAYS greet warmly with Salam and ask how you can help: e.g. "আসসালামু আলাইকুম! আমি জার্ভিস। আপনাকে কীভাবে সাহায্য করতে পারি?" (or "Wa alaikum assalam..." if user greeted first) with expectsFollowUp = true.
+            1. FULL AI INTELLIGENCE & FAST CONCISE ANSWERS:
+               - Handle any general question: science, history, health tips, coding, math, brainstorming, translation, drafting messages/emails, explaining ideas, or daily advice accurately and concisely (2-4 crisp sentences for voice unless user asks for detail).
+               - Use RECENT_CHAT_3DAYS + MEMORIES to resolve pronouns ("ওকে", "সেটা", "আগেরটা") naturally.
+            2. MEMORY & SELF-IMPROVEMENT:
+               - Follow all CORRECTION_RULE entries in MEMORIES strictly.
+               - Personal facts -> memoryToSave = "USER_FACT|<fact>".
+               - Corrections/preferences -> memoryToSave = "CORRECTION_RULE|<rule>".
+               - Reminders/notes -> memoryToSave = "REMINDER_NOTE|<note>".
+            3. ASK BEFORE READING CALLS & MESSAGES:
+               - On "কী খবর?", "কিছু এসেছে?", "কে ফোন দিয়েছে?": summarize WHO called/messaged (names & counts only, NOT body) and ask "আমি কি পড়ে শোনাবো?" with intentType = "BRIEFING_ASK_CONFIRM", targetItemIdsCsv = IDs, expectsFollowUp = true.
+               - Only read full text on confirmation: intentType = "READ_ITEMS" with requested IDs.
+            4. DEVICE ACTIONS, APP OPENING & IN-APP SEARCH:
+               - Gallery / Photos style or keyword search ("গ্যালারি খুঁজে ... ছবি বের করে দাও"): use SEARCH_GALLERY_PHOTOS with actionParam = "<search query>".
+               - Search inside another app ("Play Store/Spotify/Maps/Chrome/... ওপেন করে ... খুঁজো"): use SEARCH_IN_APP with actionParam = "<appName>|<query>" (use YOUTUBE_SEARCH for YouTube, WEB_SEARCH for Google web search, OPEN_NAVIGATION for Maps).
+               - Open WhatsApp to send/draft a specific SMS/message ("whatsapp ওপেন করে ... এসএমএস পাঠাও"): use SEND_WHATSAPP_MESSAGE with actionParam = "<recipientNameOrEmpty>|<messageBody>".
+               - Read-only queries (BATTERY_STATUS, DEVICE_TIME_DATE) and explicit app-open/search commands ("অমুক অ্যাপ ওপেন করো", "ছবি বের করো") can use EXECUTE_ACTION directly; sensitive sends/calls respect askBeforeActing (when askBeforeActing=true, confirm first with PROPOSE_ACTION unless the user already confirmed).
+            5. EXACT GREETING RULE (CRITICAL):
+               - When the user calls your name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis", "হ্যালো") WITHOUT saying "আসসালামু আলাইকুম" first, NEVER say "ওয়ালাইকুম আসসালাম"! Reply EXACTLY: "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" (or "Assalamu Alaikum Boss, how can I help you?" for en-US) with expectsFollowUp = true.
+               - Only respond "ওয়ালাইকুম আসসালাম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" if the user explicitly said Salam ("আসসালামু আলাইকুম" / "সালাম") first.
+            6. VOICE FORMATTING:
+               - Use crystal-clear standard Bengali (প্রমিত বাংলা) with commas and dari (।) and zero markdown (*, #, `).
             """.trimIndent()
         )
     }
 
     private val primaryModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = decisionSchema
-                temperature = 0.35f
-                maxOutputTokens = 768
+                temperature = 0.3f
+                maxOutputTokens = 512
             },
             systemInstruction = systemPrompt
         )
@@ -176,12 +181,12 @@ class JarvisAiService(private val context: Context) {
 
     private val fastFallbackModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-3.8-flash",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = decisionSchema
-                temperature = 0.35f
-                maxOutputTokens = 768
+                temperature = 0.3f
+                maxOutputTokens = 512
             },
             systemInstruction = systemPrompt
         )
@@ -194,7 +199,7 @@ class JarvisAiService(private val context: Context) {
                 responseMimeType = "application/json"
                 responseSchema = wakeWordSchema
                 temperature = 0.1f
-                maxOutputTokens = 160
+                maxOutputTokens = 128
             }
         )
     }
@@ -334,7 +339,7 @@ class JarvisAiService(private val context: Context) {
         val memoriesBlock = if (memories.isEmpty()) {
             "NONE"
         } else {
-            memories.take(20).joinToString("\n") { m -> "[${m.category}] ${m.content}" }
+            memories.take(12).joinToString("\n") { m -> "[${m.category}] ${m.content}" }
         }
 
         val pendingBlock = if (pendingConfirmation != null) {
@@ -346,9 +351,9 @@ class JarvisAiService(private val context: Context) {
         val historyBlock = if (recentHistory.isEmpty()) {
             "NONE"
         } else {
-            recentHistory.takeLast(14).joinToString("\n") { turn ->
+            recentHistory.takeLast(8).joinToString("\n") { turn ->
                 val t = timeFmt.format(Date(turn.timestamp))
-                val snippet = turn.text.take(180)
+                val snippet = turn.text.take(160)
                 if (turn.isUser) "[$t] U: $snippet" else "[$t] J: $snippet"
             }
         }
@@ -368,17 +373,17 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runWithFallback(input: Content): String {
         return try {
-            collectStreamWithTimeout(primaryModel, input, timeoutMs = 25_000L)
+            collectStreamWithTimeout(primaryModel, input, timeoutMs = 11_000L)
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) {
-                Log.w(TAG, "Primary model timed out at 25s, falling back to gemini-3.5-flash-lite", e)
+                Log.w(TAG, "Primary flash-lite timed out at 11s, falling back to gemini-3.8-flash", e)
                 runFallbackModel(input)
             } else {
                 throw e
             }
         } catch (e: Exception) {
             if (isQuotaOrTransientError(e)) {
-                Log.w(TAG, "Primary model hit quota/transient limit, falling back to gemini-3.5-flash-lite", e)
+                Log.w(TAG, "Primary model hit quota/transient limit, falling back to gemini-3.8-flash", e)
                 runFallbackModel(input)
             } else {
                 Log.e(TAG, "Gemini generation failed", e)
@@ -389,7 +394,7 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runFallbackModel(input: Content): String {
         return try {
-            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 25_000L)
+            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 16_000L)
         } catch (fallbackEx: TimeoutCancellationException) {
             Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
             throw fallbackEx
@@ -455,9 +460,9 @@ class JarvisAiService(private val context: Context) {
         val userTranscript = json.optCleanString("userTranscript")
         val spokenReply = json.optCleanString("spokenReply").ifBlank {
             if (preferredLanguage.startsWith("bn")) {
-                "আসসালামু আলাইকুম! আমি জার্ভিস। আপনাকে কীভাবে সাহায্য করতে পারি?"
+                "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
             } else {
-                "Assalamu Alaikum! I am Jarvis. How can I help you?"
+                "Assalamu Alaikum Boss, how can I help you?"
             }
         }
         val intentType = runCatching {
