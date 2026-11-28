@@ -37,7 +37,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare signing keystores and env
+      - name: Prepare signing keystore and env
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -54,45 +54,30 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
-          RELEASE_KEYSTORE="/tmp/ci-upload-key.jks"
-          if [ ! -f "$RELEASE_KEYSTORE" ]; then
-            keytool -genkeypair -noprompt \
-              -keystore "$RELEASE_KEYSTORE" \
-              -storepass jarvisupload \
-              -alias upload \
-              -keypass jarvisupload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Jarvis Voice,O=Android,C=US"
-          fi
-          echo "KEYSTORE_PATH=$RELEASE_KEYSTORE" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=jarvisupload" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=jarvisupload" >> "$GITHUB_ENV"
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
 
-      - name: Build Release APK
-        run: gradle :app:assembleRelease --no-daemon
+      - name: Build Android APK
+        run: gradle :app:assembleDebug --no-daemon
 
-      - name: Upload Release APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-voice-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: jarvis-voice-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if gh release view latest-apk >/dev/null 2>&1; then
             gh release upload latest-apk "$APK_PATH" --clobber
           else
             gh release create latest-apk "$APK_PATH" \
               --title "Jarvis Voice APK" \
-              --notes "Uninstall any previous debug build first, then download and install app-release.apk on your Android phone." \
+              --notes "Download and install app-debug.apk on your Android phone. (If upgrading from an older CI release APK, uninstall once first; future updates will keep your memories and settings.)" \
               --prerelease
           fi

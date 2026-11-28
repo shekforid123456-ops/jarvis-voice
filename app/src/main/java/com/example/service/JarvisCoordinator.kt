@@ -30,6 +30,9 @@ import com.example.data.preferences.JarvisPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.AssistantMemoryRepository
 import com.example.data.repository.InboxRepository
+import com.example.firebase.getFirebaseProjectId
+import com.example.firebase.getOrCreateDebugToken
+import com.example.firebase.isUsingDebugAppCheckProvider
 import com.example.ui.AssistantStatus
 import com.example.ui.JarvisUiState
 import com.example.voice.VoicePipeline
@@ -81,6 +84,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private val _prefillDraftText = MutableStateFlow<String?>(null)
     private val _pendingAttachmentUri = MutableStateFlow<String?>(null)
     private val _suggestedFollowUps = MutableStateFlow<List<String>>(emptyList())
+    private val _appCheckDebugToken = MutableStateFlow<String?>(null)
+    private val _firebaseProjectId = MutableStateFlow("")
+    private val _showAppCheckHelpDialog = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
 
     @Volatile
@@ -125,6 +131,12 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         snapshot.copy(attachmentUri = uri)
     }.combine(_suggestedFollowUps) { snapshot, followUps ->
         snapshot.copy(followUps = followUps)
+    }.combine(_appCheckDebugToken) { snapshot, token ->
+        snapshot.copy(appCheckToken = token)
+    }.combine(_firebaseProjectId) { snapshot, projId ->
+        snapshot.copy(projectId = projId)
+    }.combine(_showAppCheckHelpDialog) { snapshot, showHelp ->
+        snapshot.copy(showAppCheckHelp = showHelp)
     }.combine(_errorMessage) { snapshot, error ->
         snapshot.copy(error = error)
     }
@@ -175,6 +187,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             prefillDraftText = perms.prefill,
             pendingAttachmentUri = perms.attachmentUri,
             suggestedFollowUps = perms.followUps,
+            appCheckDebugToken = perms.appCheckToken,
+            firebaseProjectId = perms.projectId,
+            showAppCheckHelpDialog = perms.showAppCheckHelp,
             errorMessage = perms.error
         )
     }.stateIn(
@@ -240,8 +255,18 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
         _batteryPercent.value = actionExecutor.getBatteryPercentage()
+        refreshAppCheckDiagnostics()
 
         syncWakeAndServiceState(uiState.value.preferences)
+    }
+
+    private fun refreshAppCheckDiagnostics() {
+        _firebaseProjectId.value = getFirebaseProjectId(appContext)
+        _appCheckDebugToken.value = if (isUsingDebugAppCheckProvider(appContext)) {
+            getOrCreateDebugToken(appContext)
+        } else {
+            null
+        }
     }
 
     private fun syncWakeAndServiceState(prefs: JarvisPreferences) {
@@ -847,7 +872,25 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
     private fun handleProcessingError(e: Exception) {
         Log.e(TAG, "Jarvis utterance error", e)
-        _errorMessage.value = e.localizedMessage ?: "Failed to process request."
+        val combinedMessage = generateSequence(e as Throwable) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase(java.util.Locale.US)
+        val isAppCheckError = combinedMessage.contains("app check") ||
+            combinedMessage.contains("appcheck") ||
+            combinedMessage.contains("attestation")
+        if (isAppCheckError) {
+            refreshAppCheckDiagnostics()
+            _showAppCheckHelpDialog.value = true
+            val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+            _errorMessage.value = if (isBn) {
+                "Firebase App Check টোকেন যাচাই হয়নি। নিচের নির্দেশনা থেকে ডিবাগ টোকেনটি যোগ করুন।"
+            } else {
+                "Firebase App Check token is invalid. Add your device debug token in Firebase Console."
+            }
+        } else {
+            _errorMessage.value = e.localizedMessage ?: "Failed to process request."
+        }
         releaseInteractionWakeLock()
         val prefs = uiState.value.preferences
         if (prefs.wakeWordEnabled && _hasMicPermission.value) {
@@ -985,6 +1028,31 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         _errorMessage.value = null
     }
 
+    fun dismissAppCheckHelpDialog() {
+        _showAppCheckHelpDialog.value = false
+    }
+
+    fun copyAppCheckDebugToken(): Boolean {
+        refreshAppCheckDiagnostics()
+        val token = _appCheckDebugToken.value ?: return false
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        actionExecutor.execute(DeviceActionType.COPY_TO_CLIPBOARD, token, isBn)
+        return true
+    }
+
+    fun openFirebaseAppCheckConsole() {
+        val projId = _firebaseProjectId.value.ifBlank { getFirebaseProjectId(appContext) }
+        val url = if (projId.isNotBlank()) {
+            "https://console.firebase.google.com/project/$projId/appcheck/apps"
+        } else {
+            "https://console.firebase.google.com/"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(intent) }
+    }
+
     fun openTtsVoiceInstaller() {
         val intent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1019,7 +1087,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val prefill: String?,
         val attachmentUri: String?,
         val followUps: List<String>,
-        val error: String?
+        val appCheckToken: String? = null,
+        val projectId: String = "",
+        val showAppCheckHelp: Boolean = false,
+        val error: String? = null
     )
 
     companion object {

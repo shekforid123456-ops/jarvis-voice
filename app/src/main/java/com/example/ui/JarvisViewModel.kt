@@ -87,5 +87,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissError() = coordinator.dismissError()
 
+    fun dismissAppCheckHelpDialog() = coordinator.dismissAppCheckHelpDialog()
+
+    fun copyAppCheckDebugToken(): Boolean = coordinator.copyAppCheckDebugToken()
+
+    fun openFirebaseAppCheckConsole() = coordinator.openFirebaseAppCheckConsole()
+
     fun openTtsVoiceInstaller() = coordinator.openTtsVoiceInstaller()
 }

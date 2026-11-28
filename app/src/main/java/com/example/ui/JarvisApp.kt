@@ -10,19 +10,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -51,6 +60,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -342,6 +352,16 @@ fun JarvisApp(
                         onOpenNotificationSettings = handleOpenNotificationAccess,
                         onInstallBengaliVoice = { viewModel.openTtsVoiceInstaller() },
                         onSendSelfTest = handleSelfTest,
+                        onCopyAppCheckToken = {
+                            if (viewModel.copyAppCheckDebugToken()) {
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (isBn) "বস, App Check ডিবাগ টোকেন কপি হয়েছে।" else "App Check debug token copied."
+                                    )
+                                }
+                            }
+                        },
+                        onOpenFirebaseAppCheck = { viewModel.openFirebaseAppCheckConsole() },
                         onClearChatHistory = { viewModel.clearChatHistory() },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -361,6 +381,117 @@ fun JarvisApp(
             onDismiss = { showNotificationGuide = false }
         )
     }
+
+    if (uiState.showAppCheckHelpDialog) {
+        AppCheckSetupDialog(
+            isBn = isBn,
+            debugToken = uiState.appCheckDebugToken,
+            projectId = uiState.firebaseProjectId,
+            onCopyToken = {
+                if (viewModel.copyAppCheckDebugToken()) {
+                    uiScope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (isBn) "বস, ডিবাগ টোকেন কপি হয়েছে।" else "Debug token copied."
+                        )
+                    }
+                }
+            },
+            onOpenConsole = { viewModel.openFirebaseAppCheckConsole() },
+            onDismiss = { viewModel.dismissAppCheckHelpDialog() }
+        )
+    }
+}
+
+@Composable
+private fun AppCheckSetupDialog(
+    isBn: Boolean,
+    debugToken: String?,
+    projectId: String,
+    onCopyToken: () -> Unit,
+    onOpenConsole: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Security,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (isBn) "Firebase App Check টোকেন যোগ করুন" else "Authorize Device in Firebase App Check"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isBn) {
+                        "ফোনে সরাসরি APK ইনস্টল করায় Firebase নিরাপত্তার কারণে আপনার ফোনের ডিবাগ টোকেনটি একবার অনুমতি দিতে হবে:"
+                    } else {
+                        "Because this APK was installed outside Google Play, add this device's App Check debug token once in Firebase Console:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (!debugToken.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = debugToken,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+                val projectLabel = projectId.ifBlank { "Firebase" }
+                Text(
+                    text = if (isBn) {
+                        "১. নিচের \"টোকেন কপি করুন\" চাপুন।\n২. \"Firebase App Check খুলুন\" দিয়ে $projectLabel প্রজেক্টে যান → Jarvis Voice অ্যাপের ডানদিকে ⋮ (৩ ডট) → Manage debug tokens → Add debug token-এ পেস্ট করে Save দিন।"
+                    } else {
+                        "1. Tap \"Copy Token\".\n2. Open Firebase App Check ($projectLabel) → tap ⋮ on Jarvis Voice → Manage debug tokens → Add debug token → paste and Save."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!debugToken.isNullOrBlank()) {
+                        Button(
+                            onClick = onCopyToken,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dialog_copy_appcheck_token")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isBn) "১. টোকেন কপি করুন" else "1. Copy Debug Token")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenConsole,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dialog_open_firebase_appcheck")
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "২. Firebase App Check খুলুন" else "2. Open Firebase App Check")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isBn) "ঠিক আছে" else "Done")
+            }
+        }
+    )
 }
 
 @Composable

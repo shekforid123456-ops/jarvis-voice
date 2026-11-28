@@ -35,5 +35,8 @@ data class JarvisUiState(
     val prefillDraftText: String? = null,
     val pendingAttachmentUri: String? = null,
     val suggestedFollowUps: List<String> = emptyList(),
+    val appCheckDebugToken: String? = null,
+    val firebaseProjectId: String = "",
+    val showAppCheckHelpDialog: Boolean = false,
     val errorMessage: String? = null
 )
