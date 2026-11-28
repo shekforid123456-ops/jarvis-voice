@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "569879097348",
+    "project_id": "jarvis-voice-9e070",
+    "storage_bucket": "jarvis-voice-9e070.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:569879097348:android:40fdfc1437f8af428f4551",
+        "android_client_info": {
+          "package_name": "com.example.jarvisassistant"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCWrR8xwfNlHWP4vFqPbKv332USn8PNTcI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
