@@ -1,29 +1,83 @@
 {
   "project_info": {
-    "project_number": "569879097348",
-    "project_id": "jarvis-voice-9e070",
-    "storage_bucket": "jarvis-voice-9e070.firebasestorage.app"
+   clientect_number": "243075424848",
+    "project_id": "gen-lang-client-0170337685",
+    "ststorageorage_bucket": "gen-lang-client-0170337685.firebasestorage.app"
   },
-  "client": [
+  "cclientlient": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:569879097348:android:40fdfc1437f8af428f4551",
+        "mobilesdk_app_id": "1:243075424848:android:a463d3bbb945b778baa755",
         "android_client_info": {
-          "package_name": "com.example.jarvisassistant"
+          "packpackageage_name": "com.example.jarvisassistant"
         }
       },
-      "oauth_client": [],
+      "oauoauthoauthth_cccclientlientlientlient": [
+        {
+          "client_id": "243075424848-pkjg5sohavvsr0hr04dni81smlgamrnj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.jarvisassistant",
+            "certificate_hash": "b3bf6d8229e09b95df282cec6f4ccbf3cad9558e"
+          }
+        },
+        {
+          "client_id": "243075424848-8mqj5pvuio95ld41pk3l5icqsr2a8fnb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
-          "current_key": "AIzaSyCWrR8xwfNlHWP4vFqPbKv332USn8PNTcI"
+          "current_key": "AIzaSyBMVLkVxRMRgWiyVMjPaWwfTywsOtRiSb0"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "243075424848-8mqj5pvuio95ld41pk3l5icqsr2a8fnb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:243075424848:android:f9c33a96f1381e63baa755",
+        "android_client_info": {
+          "package_name": "com.sohojbyabsha.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "243075424848-m3a1mavvfe27u6a5ec1k07g178tgb2ll.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sohojbyabsha.app",
+            "certificate_hash": "61a412ea499194d3b9057da7820c8e57937b6319"
+          }
+        },
+        {
+          "client_id": "243075424848-8mqj5pvuio95ld41pk3l5icqsr2a8fnb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBMVLkVxRMRgWiyVMjPaWwfTywsOtRiSb0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "243075424848-8mqj5pvuio95ld41pk3l5icqsr2a8fnb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
   ],
-  "configuration_version": "1"
 }
