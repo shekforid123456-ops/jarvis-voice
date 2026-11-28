@@ -1,0 +1,415 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.local.EventType
+import com.example.ui.JarvisUiState
+
+@Composable
+fun ControlsScreen(
+    uiState: JarvisUiState,
+    onWakeWordChange: (Boolean) -> Unit,
+    onAlwaysOnChange: (Boolean) -> Unit,
+    onAskBeforeActingChange: (Boolean) -> Unit,
+    onAutoFollowUpChange: (Boolean) -> Unit,
+    onSpeakRepliesChange: (Boolean) -> Unit,
+    onLanguageSelect: (String) -> Unit,
+    onVoiceSelect: (String) -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onInstallBengaliVoice: () -> Unit,
+    onSendSelfTest: (EventType) -> Unit,
+    onClearChatHistory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isBn = uiState.preferences.languageCode.startsWith("bn")
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = if (isBn) "নিয়ন্ত্রণ ও অনুমতি" else "Controls & Permissions",
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (isBn) "আচরণ ও নিরাপত্তা" else "Assistant Behavior",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "\"জার্ভিস\" বললেই সক্রিয় হবে" else "\"Jarvis\" Wake-Word Mode",
+                    subtitle = if (isBn) {
+                        "আপনি \"জার্ভিস\" বললেই সাথে সাথে শুনে উত্তর দেবে।"
+                    } else {
+                        "Listens continuously and activates as soon as you say \"Jarvis\"."
+                    },
+                    checked = uiState.preferences.wakeWordEnabled,
+                    onCheckedChange = onWakeWordChange,
+                    testTag = "switch_wake_word"
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "ফোন লক থাকলেও শুনবে" else "Listen When Phone Is Locked",
+                    subtitle = if (isBn) {
+                        "চালু থাকলে অ্যাপ বন্ধ বা স্ক্রিন লক থাকলেও ব্যাকগ্রাউন্ড সার্ভিসের মাধ্যমে \"জার্ভিস\" শুনবে ও উত্তর দেবে।"
+                    } else {
+                        "Runs a foreground microphone service so Jarvis still hears and replies while screen is locked."
+                    },
+                    checked = uiState.preferences.alwaysOnBackground,
+                    onCheckedChange = onAlwaysOnChange,
+                    testTag = "switch_always_on_lockscreen"
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "কাজ করার আগে অনুমতি নিন" else "Ask Before Acting",
+                    subtitle = if (isBn) {
+                        "চালু থাকলে জার্ভিস নিজে থেকে কোনো মেসেজ পড়বে না বা কাজ করবে না—আগে আপনার অনুমতি নেবে।"
+                    } else {
+                        "Jarvis always asks confirmation before reading messages or running actions."
+                    },
+                    checked = uiState.preferences.askBeforeActing,
+                    onCheckedChange = onAskBeforeActingChange,
+                    testTag = "switch_ask_before_acting"
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "প্রশ্নের পর স্বয়ংক্রিয় মাইক" else "Auto Follow-up Mic",
+                    subtitle = if (isBn) {
+                        "জার্ভিস \"আমি কি পড়বো?\" জিজ্ঞেস করার সাথে সাথে আপনার উত্তর শোনার জন্য মাইক চালু করবে।"
+                    } else {
+                        "Automatically listens for your yes/no reply after Jarvis asks a question."
+                    },
+                    checked = uiState.preferences.autoFollowUpMic,
+                    onCheckedChange = onAutoFollowUpChange,
+                    testTag = "switch_auto_follow_up"
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "উত্তর মুখে পড়ে শোনানো" else "Speak Replies Aloud",
+                    subtitle = if (isBn) {
+                        "টেক্সটের পাশাপাশি ভয়েসে উত্তর শুনুন।"
+                    } else {
+                        "Speak assistant responses aloud via Text-to-Speech."
+                    },
+                    checked = uiState.preferences.speakReplies,
+                    onCheckedChange = onSpeakRepliesChange,
+                    testTag = "switch_speak_replies"
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isBn) "ভাষা নির্বাচন" else "Voice & Reply Language",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = uiState.preferences.languageCode == "bn-BD",
+                            onClick = { onLanguageSelect("bn-BD") },
+                            label = { Text("বাংলা (bn-BD)") },
+                            modifier = Modifier.testTag("lang_chip_bn")
+                        )
+                        FilterChip(
+                            selected = uiState.preferences.languageCode == "en-US",
+                            onClick = { onLanguageSelect("en-US") },
+                            label = { Text("English (en-US)") },
+                            modifier = Modifier.testTag("lang_chip_en")
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isBn) "জার্ভিসের AI কণ্ঠ" else "Jarvis AI Voice",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    val voices = listOf(
+                        "Orus" to (if (isBn) "গম্ভীর (Orus)" else "Orus (Firm)"),
+                        "Charon" to (if (isBn) "স্পষ্ট (Charon)" else "Charon (Clear)"),
+                        "Puck" to (if (isBn) "প্রাণবন্ত (Puck)" else "Puck (Upbeat)"),
+                        "Aoede" to (if (isBn) "মৃদু (Aoede)" else "Aoede (Breezy)")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        voices.take(2).forEach { (id, label) ->
+                            FilterChip(
+                                selected = uiState.preferences.voiceName == id,
+                                onClick = { onVoiceSelect(id) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("voice_chip_${id.lowercase()}")
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        voices.drop(2).forEach { (id, label) ->
+                            FilterChip(
+                                selected = uiState.preferences.voiceName == id,
+                                onClick = { onVoiceSelect(id) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("voice_chip_${id.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (isBn) "সিস্টেম অনুমতিসমূহ" else "Device Permissions",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                PermissionStatusRow(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = if (isBn) "Notification Access (কল ও SMS)" else "Notification Access (Calls & SMS)",
+                    granted = uiState.isNotificationAccessEnabled,
+                    actionLabel = if (isBn) "সেটিংস" else "Settings",
+                    onAction = onOpenNotificationSettings,
+                    testTag = "perm_notif_button"
+                )
+
+                PermissionStatusRow(
+                    icon = Icons.Rounded.Mic,
+                    title = if (isBn) "মাইক্রোফোন (ভয়েস কমান্ড)" else "Microphone (Voice Input)",
+                    granted = uiState.hasMicPermission,
+                    actionLabel = if (isBn) "অনুমতি দিন" else "Grant",
+                    onAction = onRequestMicPermission,
+                    testTag = "perm_mic_button"
+                )
+
+                PermissionStatusRow(
+                    icon = Icons.Rounded.Contacts,
+                    title = if (isBn) "কন্টাক্টস (নামের মাধ্যমে কল)" else "Contacts (Call by Name)",
+                    granted = uiState.hasContactsPermission,
+                    actionLabel = if (isBn) "অনুমতি দিন" else "Grant",
+                    onAction = onRequestContactsPermission,
+                    testTag = "perm_contacts_button"
+                )
+
+                PermissionStatusRow(
+                    icon = Icons.Rounded.Mic,
+                    title = if (isBn) "বাংলা ও ইংরেজি AI ভয়েস" else "Jarvis Neural & Offline TTS Voice",
+                    granted = uiState.isBengaliVoiceReady,
+                    actionLabel = if (isBn) "ডাউনলোড" else "Install",
+                    onAction = onInstallBengaliVoice,
+                    testTag = "perm_bn_tts_button"
+                )
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BugReport,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isBn) "লিসেনার ডায়াগনস্টিক টেস্ট" else "Listener Self-Test",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Text(
+                    text = if (isBn) {
+                        "Notification Access চালু করার পর ফোনে একটি টেস্ট কল বা টেস্ট SMS নোটিফিকেশন পাঠিয়ে পরীক্ষা করুন।"
+                    } else {
+                        "Post a local diagnostic notification to verify Notification Listener capture end-to-end."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSendSelfTest(EventType.CALL) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("test_call_alert_button")
+                    ) {
+                        Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "টেস্ট কল" else "Test Call")
+                    }
+                    OutlinedButton(
+                        onClick = { onSendSelfTest(EventType.SMS) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("test_sms_alert_button")
+                    ) {
+                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "টেস্ট SMS" else "Test SMS")
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = onClearChatHistory,
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("clear_chat_history_button")
+        ) {
+            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (isBn) "কথোপকথনের ইতিহাস মুছুন" else "Clear Chat Transcript")
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+@Composable
+private fun PermissionStatusRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        if (granted) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Granted",
+                tint = MaterialTheme.colorScheme.secondary
+            )
+        } else {
+            OutlinedButton(
+                onClick = onAction,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(testTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(actionLabel)
+            }
+        }
+    }
+}

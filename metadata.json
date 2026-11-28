@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Voice",
+  "description": "Voice-first AI assistant that briefs you on missed calls and SMS, asks before reading them aloud, and executes only confirmed phone actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

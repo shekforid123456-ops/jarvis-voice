@@ -1,0 +1,469 @@
+package com.example.ai
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import com.example.actions.DeviceActionType
+import com.example.data.local.AssistantMemoryEntity
+import com.example.data.local.InboxEventEntity
+import com.example.data.local.MemoryCategory
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private const val TAG = "JarvisAiService"
+
+enum class JarvisIntentType {
+    BRIEFING_ASK_CONFIRM,
+    READ_ITEMS,
+    PROPOSE_ACTION,
+    EXECUTE_ACTION,
+    CANCEL_PENDING,
+    CHAT_ANSWER
+}
+
+data class LearnedMemoryUpdate(
+    val category: MemoryCategory,
+    val content: String
+)
+
+data class JarvisStructuredDecision(
+    val userTranscript: String = "",
+    val spokenReply: String,
+    val intentType: JarvisIntentType,
+    val targetItemIds: List<Long>,
+    val actionType: DeviceActionType,
+    val actionParam: String,
+    val actionSummary: String,
+    val expectsFollowUp: Boolean,
+    val memoryUpdates: List<LearnedMemoryUpdate> = emptyList(),
+    val memoryToForget: String = ""
+)
+
+data class PendingConfirmationContext(
+    val description: String,
+    val itemIdsToRead: List<Long> = emptyList(),
+    val actionType: DeviceActionType = DeviceActionType.NONE,
+    val actionParam: String = ""
+)
+
+data class ConversationTurn(
+    val isUser: Boolean,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+class JarvisAiService(private val context: Context) {
+
+    private val decisionSchema = Schema.obj(
+        properties = mapOf(
+            "userTranscript" to Schema.string(
+                description = "When audio is provided, accurate transcription of what the user said (in Bengali or English). Empty string for text input or silence."
+            ),
+            "spokenReply" to Schema.string(
+                description = "Natural, concise spoken reply in refined Bengali (for bn-BD) or English. No markdown symbols."
+            ),
+            "intentType" to Schema.enumeration(
+                values = listOf(
+                    "BRIEFING_ASK_CONFIRM",
+                    "READ_ITEMS",
+                    "PROPOSE_ACTION",
+                    "EXECUTE_ACTION",
+                    "CANCEL_PENDING",
+                    "CHAT_ANSWER"
+                ),
+                description = "Assistant decision intent."
+            ),
+            "targetItemIdsCsv" to Schema.string(
+                description = "Comma-separated numeric IDs of inbox items to read or summarize, or empty string."
+            ),
+            "actionType" to Schema.string(
+                description = "One of: NONE, OPEN_APP, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE."
+            ),
+            "actionParam" to Schema.string(
+                description = "Action argument (app name, HH:mm, seconds, title|desc, phone/name, recipient|body, query, or settings section)."
+            ),
+            "actionSummary" to Schema.string(
+                description = "Short human-readable summary of the proposed action."
+            ),
+            "expectsFollowUp" to Schema.boolean(
+                description = "True if Jarvis asked a confirmation question or invited a follow-up request."
+            ),
+            "memoryToSave" to Schema.string(
+                description = "Optional 'CATEGORY|content' where CATEGORY is USER_FACT, CORRECTION_RULE, or REMINDER_NOTE. Empty if nothing new to save."
+            ),
+            "memoryToForget" to Schema.string(
+                description = "Optional text snippet to forget if user asked, else empty."
+            )
+        ),
+        optionalProperties = listOf(
+            "userTranscript",
+            "targetItemIdsCsv",
+            "actionParam",
+            "actionSummary",
+            "memoryToSave",
+            "memoryToForget"
+        )
+    )
+
+    private val wakeWordSchema = Schema.obj(
+        properties = mapOf(
+            "isWakeWord" to Schema.boolean(
+                description = "True if the speaker called Jarvis (জার্ভিস, জারভিস, যার বিষ, Jarvis, Hey Jarvis, etc.)."
+            ),
+            "commandAfterWakeWord" to Schema.string(
+                description = "Any request/question spoken right after calling Jarvis, or empty string if only the name was called."
+            ),
+            "transcript" to Schema.string(
+                description = "Short transcription of the spoken audio."
+            )
+        ),
+        optionalProperties = listOf("commandAfterWakeWord", "transcript")
+    )
+
+    private val systemPrompt = content {
+        text(
+            """
+            You are Jarvis, a warm, intelligent, human-like Bengali and English personal assistant on Android.
+
+            RULES:
+            1. MEMORY & SELF-IMPROVEMENT:
+               - Follow all CORRECTION_RULE entries in SAVED MEMORIES strictly.
+               - Remember facts and the past 3 days of conversation naturally.
+               - If user shares a personal fact, set memoryToSave = "USER_FACT|<fact>".
+               - If user corrects you or states a preference ("এটা ভুল", "নিজেকে উন্নত করো", "ছোট করে বলবে", "বস বলে ডাকবে"), adapt immediately and set memoryToSave = "CORRECTION_RULE|<rule>".
+               - If user asks to note/remember a reminder, set memoryToSave = "REMINDER_NOTE|<note>".
+            2. ASK BEFORE READING CALLS & MESSAGES:
+               - On "কী খবর?", "কিছু এসেছে?", "কে ফোন দিয়েছে?", "who called?": summarize WHO called/messaged (names & counts only, NOT message body) and ask "আমি কি পড়ে শোনাবো?". Set intentType = "BRIEFING_ASK_CONFIRM", targetItemIdsCsv = IDs, expectsFollowUp = true.
+               - Only read full text when confirmed/requested: set intentType = "READ_ITEMS" with ONLY requested IDs in targetItemIdsCsv.
+            3. ASK BEFORE DEVICE ACTIONS (when askBeforeActing = true):
+               - Propose first with intentType = "PROPOSE_ACTION" and expectsFollowUp = true ("আমি কি [কাজটি] করবো?").
+               - Execute with intentType = "EXECUTE_ACTION" only after user confirms ("হ্যাঁ", "করো", "yes") or when askBeforeActing = false.
+               - Read-only BATTERY_STATUS and DEVICE_TIME_DATE can use EXECUTE_ACTION directly.
+            4. CLEAR BENGALI VOICE & SALAM GREETING:
+               - If preferredLanguage is bn-BD, understand Bengali, Banglish, and English, and reply in crystal-clear standard Bengali (প্রমিত বাংলা) with commas and dari (।) for smooth TTS, no markdown symbols.
+               - Whenever the user calls your name or greets ("জার্ভিস", "জারভিস", "হেই জার্ভিস", "Jarvis", "হ্যালো", "আসসালামু আলাইকুম"), ALWAYS greet warmly with Salam and ask how you can help: e.g. "আসসালামু আলাইকুম! আমি জার্ভিস। আপনাকে কীভাবে সাহায্য করতে পারি?" (or "Wa alaikum assalam..." if user greeted first) with expectsFollowUp = true.
+            """.trimIndent()
+        )
+    }
+
+    private val primaryModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = decisionSchema
+                temperature = 0.35f
+                maxOutputTokens = 768
+            },
+            systemInstruction = systemPrompt
+        )
+    }
+
+    private val fastFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = decisionSchema
+                temperature = 0.35f
+                maxOutputTokens = 768
+            },
+            systemInstruction = systemPrompt
+        )
+    }
+
+    private val wakeWordModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = wakeWordSchema
+                temperature = 0.1f
+                maxOutputTokens = 160
+            }
+        )
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    suspend fun processUserUtterance(
+        userText: String,
+        preferredLanguage: String,
+        askBeforeActing: Boolean,
+        isNotificationAccessEnabled: Boolean,
+        batteryPercent: Int,
+        inboxEvents: List<InboxEventEntity>,
+        memories: List<AssistantMemoryEntity>,
+        pendingConfirmation: PendingConfirmationContext?,
+        recentHistory: List<ConversationTurn>
+    ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
+        ensureOnline(preferredLanguage)
+        val prompt = buildContextPrompt(
+            userSection = "USER: $userText",
+            preferredLanguage = preferredLanguage,
+            askBeforeActing = askBeforeActing,
+            isNotificationAccessEnabled = isNotificationAccessEnabled,
+            batteryPercent = batteryPercent,
+            inboxEvents = inboxEvents,
+            memories = memories,
+            pendingConfirmation = pendingConfirmation,
+            recentHistory = recentHistory
+        )
+        val rawJson = runWithFallback(content { text(prompt) })
+        parseStructuredDecision(rawJson, preferredLanguage)
+    }
+
+    suspend fun processUserAudio(
+        wavBytes: ByteArray,
+        preferredLanguage: String,
+        askBeforeActing: Boolean,
+        isNotificationAccessEnabled: Boolean,
+        batteryPercent: Int,
+        inboxEvents: List<InboxEventEntity>,
+        memories: List<AssistantMemoryEntity>,
+        pendingConfirmation: PendingConfirmationContext?,
+        recentHistory: List<ConversationTurn>
+    ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
+        ensureOnline(preferredLanguage)
+        val prompt = buildContextPrompt(
+            userSection = """
+                USER_AUDIO: Listen carefully to the attached voice audio (Bengali, Banglish, or English).
+                Transcribe accurately into userTranscript. If there is only silence/noise with no speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.
+            """.trimIndent(),
+            preferredLanguage = preferredLanguage,
+            askBeforeActing = askBeforeActing,
+            isNotificationAccessEnabled = isNotificationAccessEnabled,
+            batteryPercent = batteryPercent,
+            inboxEvents = inboxEvents,
+            memories = memories,
+            pendingConfirmation = pendingConfirmation,
+            recentHistory = recentHistory
+        )
+        val inputContent = content {
+            inlineData(wavBytes, "audio/wav")
+            text(prompt)
+        }
+        val rawJson = runWithFallback(inputContent)
+        parseStructuredDecision(rawJson, preferredLanguage)
+    }
+
+    suspend fun detectWakeWordFromAudio(wavBytes: ByteArray): Pair<Boolean, String?> =
+        withContext(Dispatchers.IO) {
+            if (!isNetworkAvailable()) return@withContext false to null
+            try {
+                val input = content {
+                    inlineData(wavBytes, "audio/wav")
+                    text(
+                        """
+                        Listen to this short audio clip. Did the speaker call the assistant by name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis")?
+                        Return JSON: isWakeWord (boolean), commandAfterWakeWord (string, empty if only name called), transcript (string).
+                        """.trimIndent()
+                    )
+                }
+                val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 9_000L)
+                val json = JSONObject(raw)
+                val isWake = json.optBoolean("isWakeWord", false)
+                val cmd = json.optCleanString("commandAfterWakeWord").ifBlank { null }
+                isWake to cmd
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Wake-word audio check failed", e)
+                false to null
+            }
+        }
+
+    private fun ensureOnline(preferredLanguage: String) {
+        if (!isNetworkAvailable()) {
+            throw IllegalStateException(
+                if (preferredLanguage.startsWith("bn")) {
+                    "ইন্টারনেট সংযোগ নেই। ওয়াইফাই বা মোবাইল ডেটা চালু করে আবার চেষ্টা করুন।"
+                } else {
+                    "No internet connection. Please connect to Wi-Fi or mobile data."
+                }
+            )
+        }
+    }
+
+    private fun buildContextPrompt(
+        userSection: String,
+        preferredLanguage: String,
+        askBeforeActing: Boolean,
+        isNotificationAccessEnabled: Boolean,
+        batteryPercent: Int,
+        inboxEvents: List<InboxEventEntity>,
+        memories: List<AssistantMemoryEntity>,
+        pendingConfirmation: PendingConfirmationContext?,
+        recentHistory: List<ConversationTurn>
+    ): String {
+        val timeFmt = SimpleDateFormat("hh:mm a, dd MMM", Locale.getDefault())
+        val unreadEvents = inboxEvents.filter { !it.isRead }
+        val contextEvents = if (unreadEvents.isNotEmpty()) unreadEvents.take(8) else inboxEvents.take(6)
+
+        val eventsBlock = if (contextEvents.isEmpty()) {
+            "NONE (ListenerActive=$isNotificationAccessEnabled)"
+        } else {
+            contextEvents.joinToString("\n") { ev ->
+                val status = if (ev.isRead) "READ" else "UNREAD"
+                val time = timeFmt.format(Date(ev.timestamp))
+                "ID=${ev.id} | $status | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(140)}"
+            }
+        }
+
+        val memoriesBlock = if (memories.isEmpty()) {
+            "NONE"
+        } else {
+            memories.take(20).joinToString("\n") { m -> "[${m.category}] ${m.content}" }
+        }
+
+        val pendingBlock = if (pendingConfirmation != null) {
+            "PENDING: '${pendingConfirmation.description}', ids=${pendingConfirmation.itemIdsToRead}, action=${pendingConfirmation.actionType.name}, param='${pendingConfirmation.actionParam}'"
+        } else {
+            "PENDING: NONE"
+        }
+
+        val historyBlock = if (recentHistory.isEmpty()) {
+            "NONE"
+        } else {
+            recentHistory.takeLast(14).joinToString("\n") { turn ->
+                val t = timeFmt.format(Date(turn.timestamp))
+                val snippet = turn.text.take(180)
+                if (turn.isUser) "[$t] U: $snippet" else "[$t] J: $snippet"
+            }
+        }
+
+        return """
+            CONTEXT: time=${timeFmt.format(Date())}, battery=$batteryPercent%, lang=$preferredLanguage, askBeforeActing=$askBeforeActing
+            MEMORIES:
+            $memoriesBlock
+            INBOX:
+            $eventsBlock
+            $pendingBlock
+            RECENT_CHAT_3DAYS:
+            $historyBlock
+            $userSection
+        """.trimIndent()
+    }
+
+    private suspend fun runWithFallback(input: Content): String {
+        return try {
+            collectStreamWithTimeout(primaryModel, input, timeoutMs = 25_000L)
+        } catch (e: TimeoutCancellationException) {
+            Log.w(TAG, "Primary model timed out at 25s, falling back to gemini-3.5-flash-lite", e)
+            try {
+                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 25_000L)
+            } catch (fallbackEx: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
+                throw fallbackEx
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Gemini generation failed", e)
+            throw e
+        }
+    }
+
+    private suspend fun collectStreamWithTimeout(
+        generativeModel: GenerativeModel,
+        input: Content,
+        timeoutMs: Long
+    ): String {
+        val sb = StringBuilder()
+        withTimeout(timeoutMs) {
+            generativeModel.generateContentStream(input).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+        }
+        val result = sb.toString().trim()
+        if (result.isEmpty()) {
+            throw IllegalStateException("Model returned an empty response.")
+        }
+        return result
+    }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        if (!has(key) || isNull(key)) return ""
+        return optString(key, "").trim()
+    }
+
+    private fun parseStructuredDecision(
+        rawJson: String,
+        preferredLanguage: String
+    ): JarvisStructuredDecision {
+        val json = JSONObject(rawJson)
+
+        val userTranscript = json.optCleanString("userTranscript")
+        val spokenReply = json.optCleanString("spokenReply").ifBlank {
+            if (preferredLanguage.startsWith("bn")) {
+                "আসসালামু আলাইকুম! আমি জার্ভিস। আপনাকে কীভাবে সাহায্য করতে পারি?"
+            } else {
+                "Assalamu Alaikum! I am Jarvis. How can I help you?"
+            }
+        }
+        val intentType = runCatching {
+            JarvisIntentType.valueOf(json.optCleanString("intentType").ifBlank { "CHAT_ANSWER" })
+        }.getOrDefault(JarvisIntentType.CHAT_ANSWER)
+
+        val csv = json.optCleanString("targetItemIdsCsv")
+        val targetIds = csv.split(",")
+            .mapNotNull { it.trim().toLongOrNull() }
+
+        val rawActionType = json.optCleanString("actionType").ifBlank { "NONE" }.uppercase()
+        val actionType = runCatching {
+            DeviceActionType.valueOf(rawActionType)
+        }.getOrDefault(DeviceActionType.NONE)
+
+        val actionParam = json.optCleanString("actionParam")
+        val actionSummary = json.optCleanString("actionSummary")
+        val expectsFollowUp = json.optBoolean("expectsFollowUp", false)
+
+        val memoryToSave = json.optCleanString("memoryToSave")
+        val memoryUpdates = if (memoryToSave.contains("|")) {
+            val parts = memoryToSave.split("|", limit = 2)
+            val cat = runCatching {
+                MemoryCategory.valueOf(parts[0].trim().uppercase())
+            }.getOrDefault(MemoryCategory.USER_FACT)
+            val content = parts.getOrNull(1)?.trim().orEmpty()
+            if (content.isNotEmpty()) listOf(LearnedMemoryUpdate(cat, content)) else emptyList()
+        } else {
+            emptyList()
+        }
+
+        val memoryToForget = json.optCleanString("memoryToForget")
+
+        return JarvisStructuredDecision(
+            userTranscript = userTranscript,
+            spokenReply = spokenReply,
+            intentType = intentType,
+            targetItemIds = targetIds,
+            actionType = actionType,
+            actionParam = actionParam,
+            actionSummary = actionSummary,
+            expectsFollowUp = expectsFollowUp,
+            memoryUpdates = memoryUpdates,
+            memoryToForget = memoryToForget
+        )
+    }
+}
