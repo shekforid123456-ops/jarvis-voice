@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.actions.ExportedDocumentResult
 import com.example.ai.PendingConfirmationContext
 import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.ChatMessageEntity
@@ -31,10 +32,17 @@ data class JarvisUiState(
     val batteryPercent: Int = 100,
     val isBengaliVoiceReady: Boolean = true,
     val isWakeWordListening: Boolean = false,
+    val isVoiceConversationActive: Boolean = false,
     val isAlwaysOnServiceActive: Boolean = false,
     val prefillDraftText: String? = null,
     val pendingAttachmentUri: String? = null,
+    val pendingAttachmentName: String? = null,
+    val pendingAttachmentMime: String? = null,
     val suggestedFollowUps: List<String> = emptyList(),
+    val isEditingDocument: Boolean = false,
+    val statusDetailText: String = "",
+    val lastExportedFile: ExportedDocumentResult? = null,
+    val toastMessage: String? = null,
     val appCheckDebugToken: String? = null,
     val firebaseProjectId: String = "",
     val showAppCheckHelpDialog: Boolean = false,

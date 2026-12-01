@@ -17,7 +17,8 @@ class AssistantMemoryRepository(
     suspend fun appendChatMessage(
         isUser: Boolean,
         text: String,
-        tagLabel: String? = null
+        tagLabel: String? = null,
+        imagePath: String? = null
     ) {
         val now = System.currentTimeMillis()
         chatDao.insertMessage(
@@ -25,6 +26,7 @@ class AssistantMemoryRepository(
                 isUser = isUser,
                 text = text,
                 tagLabel = tagLabel,
+                imagePath = imagePath,
                 timestamp = now
             )
         )

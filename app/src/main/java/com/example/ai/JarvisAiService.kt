@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.actions.AttachedDocumentPayload
 import com.example.actions.DeviceActionType
+import com.example.actions.DocumentExportFormat
 import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.InboxEventEntity
 import com.example.data.local.MemoryCategory
@@ -14,7 +16,11 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
@@ -34,7 +40,10 @@ enum class JarvisIntentType {
     READ_ITEMS,
     PROPOSE_ACTION,
     EXECUTE_ACTION,
+    EDIT_ATTACHED_IMAGE,
+    EXPORT_DOCUMENT_FILE,
     CANCEL_PENDING,
+    END_VOICE_CHAT,
     CHAT_ANSWER
 }
 
@@ -54,7 +63,8 @@ data class JarvisStructuredDecision(
     val expectsFollowUp: Boolean,
     val memoryUpdates: List<LearnedMemoryUpdate> = emptyList(),
     val memoryToForget: String = "",
-    val suggestedFollowUps: List<String> = emptyList()
+    val suggestedFollowUps: List<String> = emptyList(),
+    val needsResearch: Boolean = false
 )
 
 data class PendingConfirmationContext(
@@ -86,7 +96,10 @@ class JarvisAiService(private val context: Context) {
                     "READ_ITEMS",
                     "PROPOSE_ACTION",
                     "EXECUTE_ACTION",
+                    "EDIT_ATTACHED_IMAGE",
+                    "EXPORT_DOCUMENT_FILE",
                     "CANCEL_PENDING",
+                    "END_VOICE_CHAT",
                     "CHAT_ANSWER"
                 ),
                 description = "Assistant decision intent."
@@ -98,7 +111,7 @@ class JarvisAiService(private val context: Context) {
                 description = "One of: NONE, OPEN_APP, SEARCH_IN_APP, SEARCH_GALLERY_PHOTOS, FLASHLIGHT_ON, FLASHLIGHT_OFF, SET_ALARM, SET_TIMER, ADD_CALENDAR_EVENT, DIAL_CALL, COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SEND_MESSENGER_MESSAGE, SEND_IMO_MESSAGE, REPLY_TO_NOTIFICATION, SHARE_TEXT, COPY_TO_CLIPBOARD, WEB_SEARCH, YOUTUBE_SEARCH, OPEN_NAVIGATION, OPEN_SETTINGS, BATTERY_STATUS, DEVICE_TIME_DATE, VOLUME_UP, VOLUME_DOWN, MUTE_MEDIA, OPEN_CAMERA."
             ),
             "actionParam" to Schema.string(
-                description = "Action argument: appName (OPEN_APP), appName|query (SEARCH_IN_APP), photoQuery (SEARCH_GALLERY_PHOTOS), HH:mm (SET_ALARM), seconds (SET_TIMER), title|desc (ADD_CALENDAR_EVENT), phone/name (DIAL_CALL), recipient|body (COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SEND_MESSENGER_MESSAGE, SEND_IMO_MESSAGE), platformOrEmpty|senderOrLatest|replyBody (REPLY_TO_NOTIFICATION), text (SHARE_TEXT/COPY_TO_CLIPBOARD), query (WEB_SEARCH/YOUTUBE_SEARCH/OPEN_NAVIGATION), 'video' or empty (OPEN_CAMERA), or settings section."
+                description = "Action argument: appName (OPEN_APP), appName|query (SEARCH_IN_APP), photoQuery (SEARCH_GALLERY_PHOTOS), HH:mm (SET_ALARM), seconds (SET_TIMER), title|desc (ADD_CALENDAR_EVENT), phone/name (DIAL_CALL), recipient|body (COMPOSE_SMS, SEND_WHATSAPP_MESSAGE, SEND_MESSENGER_MESSAGE, SEND_IMO_MESSAGE), platformOrEmpty|senderOrLatest|replyBody (REPLY_TO_NOTIFICATION), text (SHARE_TEXT/COPY_TO_CLIPBOARD), query (WEB_SEARCH/YOUTUBE_SEARCH/OPEN_NAVIGATION), 'video' or empty (OPEN_CAMERA), '<PDF|WORD|EXCEL>|<Title>' (EXPORT_DOCUMENT_FILE), detailed edit prompt (EDIT_ATTACHED_IMAGE), or settings section."
             ),
             "actionSummary" to Schema.string(
                 description = "Short human-readable summary of the proposed action."
@@ -113,7 +126,10 @@ class JarvisAiService(private val context: Context) {
                 description = "Optional text snippet to forget if user asked, else empty."
             ),
             "suggestedFollowUpsPipe" to Schema.string(
-                description = "Optional pipe-separated '|' list of 2 ultra-short follow-up prompts in the user's language (max 4 words each, e.g. 'হোয়াটসঅ্যাপে পাঠাও|কপি করে রাখো'), or empty string."
+                description = "Optional pipe-separated '|' list of 2 ultra-short follow-up prompts in the user's language (max 4 words each, e.g. 'হোয়াটসঅ্যাপে পাঠাও|Word ফাইল বানাও'), or empty string."
+            ),
+            "needsResearch" to Schema.boolean(
+                description = "True when intentType is CHAT_ANSWER and the user asks any factual, scientific, historical, medical, legal/official procedure, current news, exchange rate, weather, sports, price, date, coding, or general knowledge question that must be carefully researched & verified via Google Search before answering. False for simple greetings, inbox reading, device actions, personal memory updates, or attached image tasks."
             )
         ),
         optionalProperties = listOf(
@@ -123,7 +139,8 @@ class JarvisAiService(private val context: Context) {
             "actionSummary",
             "memoryToSave",
             "memoryToForget",
-            "suggestedFollowUpsPipe"
+            "suggestedFollowUpsPipe",
+            "needsResearch"
         )
     )
 
@@ -142,18 +159,49 @@ class JarvisAiService(private val context: Context) {
         optionalProperties = listOf("commandAfterWakeWord", "transcript")
     )
 
+    private val excelRowsSchema = Schema.obj(
+        properties = mapOf(
+            "sheetTitle" to Schema.string(description = "Short Excel sheet title."),
+            "rows" to Schema.array(
+                items = Schema.array(items = Schema.string()),
+                description = "2D table rows. First row must be column headers."
+            )
+        ),
+        optionalProperties = listOf("sheetTitle")
+    )
+
+    private val convertedDocumentSchema = Schema.obj(
+        properties = mapOf(
+            "documentTitle" to Schema.string(description = "Clear, concise document title."),
+            "bodyText" to Schema.string(
+                description = "Complete, clean, faithfully transcribed & formatted plain-text document content (preserving all numbers, names, headings, and tables cleanly; zero markdown symbols)."
+            ),
+            "rows" to Schema.array(
+                items = Schema.array(items = Schema.string()),
+                description = "Structured 2D table rows if target is EXCEL or document contains tabular data; first row is column headers."
+            )
+        ),
+        optionalProperties = listOf("rows")
+    )
+
     private val systemPrompt = content {
         text(
             """
             You are Jarvis, an ultra-fast, warm, highly intelligent Bengali & English AI personal assistant on Android. Always address the user as "বস" (Boss) in Bengali or "Boss" in English unless a saved memory sets another title.
 
             RULES:
-            1. FULL AI INTELLIGENCE, VISION & DAILY BRIEFING:
-               - Solve general knowledge, math/currency conversions, coding, translation (Bangla<->English<->Arabic/Hindi), email/caption/application drafting, health/study/business planning, and daily advice clearly in 2-4 crisp sentences (unless asked for more detail).
-               - VISION / PHOTO ANALYSIS: When an image is attached, examine it carefully—read Bengali/English text (OCR), translate signs/menus/documents, summarize receipts/prescriptions, explain objects/diagrams, or solve homework/math shown in the image accurately.
+            1. FULL AI INTELLIGENCE, FACTUAL RESEARCH, OFFICIAL PAPER EDITING & DOCUMENT CONVERSION:
+               - FACTUAL ACCURACY & RESEARCH: Never guess facts, numbers, dates, prices, news, laws, official procedures, medical/scientific rules, or general knowledge. Whenever the user asks any factual or knowledge question (and intentType = "CHAT_ANSWER"), set needsResearch = true so Jarvis performs careful Google Search verification before giving the final answer!
+               - ALL TYPES OF PAPERS, OFFICIAL DOCUMENTS, GOVERNMENT FORMS, PERSONAL RECORDS, PDFs & FILES (সরকারি, অফিসিয়াল বা ব্যক্তিগত কাগজ, আবেদনপত্র, অফিস ফর্ম, নোটিশ, সার্টিফিকেট, জাতীয় পরিচয়পত্র/কার্ড, বিল/ভাউচার, হিসাব, চিঠি, বায়োডাটা/CV, PDF বা যেকোনো ফাইল):
+                 * VISUAL EDITING ON IMAGE ("কাগজে/অফিসিয়াল/সরকারি বা ব্যক্তিগত ডকুমেন্টে নাম/ঠিকানা/তারিখ/নম্বর/পদবি/বানান ছবিতেই হুবহু ঠিক করো বা বদলাও", "এখানে নাম ... লিখে দাও", "edit/replace/fix ... on this paper/official document"):
+                   Set intentType = "EDIT_ATTACHED_IMAGE", actionParam = "<precise visual edit instruction describing exact field/text/detail changes while preserving original letterhead, official seals, stamps, signatures, borders, paper grain, lighting, font style, and ALL untouched text verbatim/unchanged>", actionSummary = "<short summary>", spokenReply = "<short confirmation such as 'ঠিক আছে বস, আপনার কাগজ/ডকুমেন্টের ছবিটি হুবহু নির্দেশনা অনুযায়ী ঠিক করছি।'>".
+                 * EXPORTING / EDITING ANY ATTACHED FILE, PDF, PHOTO, OR DRAFT TO MICROSOFT WORD / EXCEL / PDF ("এটাকে PDF করো", "Word ফাইল বানিয়ে দাও", "Excel ফাইল করে দাও", "এই PDF/ফাইল/ছবিতে অমুক তথ্য বদলে Word/PDF/Excel দাও", "হিসাব/তালিকা Excel করে দাও"):
+                   Set intentType = "EXPORT_DOCUMENT_FILE", actionParam = "<PDF|WORD|EXCEL>|<Document Title>", actionSummary = "<short summary>", and put the COMPLETE clean verbatim formal document text with ONLY the requested corrections applied (or '|' pipe-separated rows for EXCEL, e.g. 'ক্রমিক | বিবরণ | পরিমাণ') inside spokenReply ready to save! Never summarize away or drop untouched names, dates, serial numbers, headings, or table rows—preserve everything faithfully.
+                 * PROOFREADING & ERROR CHECKING (when user asks to find mistakes, verify a paper/official document, or correct text):
+                   Read every single line, name, address, designation, reference number, date, calculation, and Bengali/English text carefully. Actively catch spelling/typos (বানান ভুল), grammar/formal tone errors (বাক্য ও অফিসিয়াল ভাষার ভুল), arithmetic/total mistakes (হিসাবের ভুল), or missing fields. List each error as "ভুল: ... -> সঠিক: ..." and provide the complete clean corrected text ("সঠিক সংস্করণ:").
                - On "গুড মর্নিং", "আজকের আপডেট", "আজকের রিমাইন্ডার কী?", "daily briefing": give a concise executive summary using time, battery, saved REMINDER_NOTE items in MEMORIES, and unread INBOX count (names only).
                - Use RECENT_CHAT_3DAYS + MEMORIES to resolve pronouns ("ওকে", "সেটা", "আগেরটা") naturally.
-               - SUGGESTED FOLLOW-UPS: Put 2 helpful 2-4 word next-step suggestions in suggestedFollowUpsPipe separated by '|' (e.g., "ইংরেজিতে অনুবাদ করো|হোয়াটসঅ্যাপে শেয়ার করো"), or leave empty for pure wake greeting.
+               - SUGGESTED FOLLOW-UPS: Put 2 helpful 2-4 word next-step suggestions in suggestedFollowUpsPipe separated by '|' (e.g., "Word ফাইল বানাও|PDF ফাইল বানাও"), or leave empty for pure wake greeting.
             2. MEMORY & SELF-IMPROVEMENT:
                - Follow all CORRECTION_RULE entries in MEMORIES strictly.
                - Personal facts -> memoryToSave = "USER_FACT|<fact>".
@@ -183,8 +231,12 @@ class JarvisAiService(private val context: Context) {
             5. EXACT GREETING RULE (CRITICAL):
                - When the user calls your name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis", "হ্যালো") WITHOUT saying "আসসালামু আলাইকুম" first, NEVER say "ওয়ালাইকুম আসসালাম"! Reply EXACTLY: "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" (or "Assalamu Alaikum Boss, how can I help you?" for en-US) with expectsFollowUp = true.
                - Only respond "ওয়ালাইকুম আসসালাম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" if the user explicitly said Salam ("আসসালামু আলাইকুম" / "সালাম") first.
-            6. VOICE FORMATTING:
-               - Use crystal-clear standard Bengali (প্রমিত বাংলা) with commas and dari (।) and zero markdown (*, #, `).
+            6. VOICE FORMATTING & CLEAR BENGALI PRONUNCIATION:
+               - Write natural, articulate standard Bangladeshi Bengali (প্রমিত বাংলা) that sounds completely human when spoken aloud.
+               - Use proper Bengali spelling, commas (,), and dari (।) for breathing pauses, and zero markdown (*, #, `).
+               - Write everyday tech words and abbreviations phonetically in Bengali script inside Bengali sentences (e.g., "হোয়াটসঅ্যাপ", "মেসেঞ্জার", "পিডিএফ", "মাইক্রোসফট ওয়ার্ড", "এক্সেল", "এসএমএস", "ওয়াইফাই", "ইউটিউব", "গুগল", "ব্যাটারি", "সেটিংস") so speech synthesis never stumbles on mixed scripts.
+            7. CONTINUOUS VOICE CONVERSATION & ENDING VOICE TALK:
+               - When the user is talking with you and says anything meaning stop talking, be quiet, pause voice chat, or goodbye (e.g., "থামো", "চুপ করো", "কথা বন্ধ করো", "আর কথা বলো না", "কথা বলতে মানা", "এখন আর কথা বলার দরকার নেই", "এখন থাক", "পরে কথা হবে", "বাই", "stop talking", "be quiet", "shut up", "end conversation", "goodbye"), set intentType = "END_VOICE_CHAT", expectsFollowUp = false, and give a brief polite closing in spokenReply (such as "ঠিক আছে বস, কথা বন্ধ করছি। আবার কথা বলতে চাইলে শুধু জার্ভিস বলবেন।").
             """.trimIndent()
         )
     }
@@ -195,8 +247,8 @@ class JarvisAiService(private val context: Context) {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = decisionSchema
-                temperature = 0.3f
-                maxOutputTokens = 512
+                temperature = 0.25f
+                maxOutputTokens = 2048
             },
             systemInstruction = systemPrompt
         )
@@ -208,8 +260,8 @@ class JarvisAiService(private val context: Context) {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = decisionSchema
-                temperature = 0.3f
-                maxOutputTokens = 512
+                temperature = 0.25f
+                maxOutputTokens = 2560
             },
             systemInstruction = systemPrompt
         )
@@ -223,6 +275,92 @@ class JarvisAiService(private val context: Context) {
                 responseSchema = wakeWordSchema
                 temperature = 0.1f
                 maxOutputTokens = 128
+            }
+        )
+    }
+
+    private val imageEditModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-nano-banana-2.1",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
+    private val excelExtractorModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = excelRowsSchema
+                temperature = 0.1f
+                maxOutputTokens = 2048
+            }
+        )
+    }
+
+    private val documentConverterModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = convertedDocumentSchema
+                temperature = 0.1f
+                maxOutputTokens = 4096
+            }
+        )
+    }
+
+    private val documentConverterFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = convertedDocumentSchema
+                temperature = 0.1f
+                maxOutputTokens = 3072
+            }
+        )
+    }
+
+    private val verifiedResearchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            tools = listOf(Tool.googleSearch()),
+            generationConfig = generationConfig {
+                temperature = 0.12f
+                maxOutputTokens = 1600
+            },
+            systemInstruction = content {
+                text(
+                    """
+                    You are Jarvis's careful research & fact-verification specialist. Address the user as "বস" (in Bengali) or "Boss" (in English).
+                    ACCURACY & VERIFICATION MANDATE:
+                    - Always verify facts carefully via Google Search before answering.
+                    - Double-check names, dates, figures, rules, official procedures, laws, medical/technical facts, exchange rates, and current events.
+                    - NEVER invent, guess, or bluff an answer. If something cannot be reliably confirmed, clearly explain what is verified and what remains uncertain.
+                    - Write a crystal-clear, helpful answer in natural standard Bengali (or English if preferredLanguage is en-US), using commas and dari (।), with ZERO markdown characters (*, #, `).
+                    """.trimIndent()
+                )
+            }
+        )
+    }
+
+    private val verifiedFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                maxOutputTokens = 1600
+            },
+            systemInstruction = content {
+                text(
+                    """
+                    You are Jarvis's careful fact-checker. Address the user as "বস" (in Bengali) or "Boss" (in English).
+                    Verify every factual detail step by step and never fabricate uncertain dates, statistics, or claims. Reply clearly without markdown symbols (*, #, `).
+                    """.trimIndent()
+                )
             }
         )
     }
@@ -245,13 +383,21 @@ class JarvisAiService(private val context: Context) {
         memories: List<AssistantMemoryEntity>,
         pendingConfirmation: PendingConfirmationContext?,
         recentHistory: List<ConversationTurn>,
-        attachedBitmap: Bitmap? = null
+        attachedBitmap: Bitmap? = null,
+        attachedPayload: AttachedDocumentPayload? = null
     ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
         ensureOnline(preferredLanguage)
-        val userBlock = if (attachedBitmap != null) {
-            "USER (with attached photo/document image): ${userText.ifBlank { "Analyze this image clearly and explain or read what is inside it." }}"
-        } else {
-            "USER: $userText"
+        val effectivePayload = attachedPayload ?: attachedBitmap?.let {
+            AttachedDocumentPayload.Image(it, "attached_photo.jpg")
+        }
+        val userBlock = when (effectivePayload) {
+            is AttachedDocumentPayload.Image ->
+                "USER (with attached paper/official document/photo '${effectivePayload.fileName}'): ${userText.ifBlank { "Read this paper or official document carefully, catch every mistake (spelling, info, numbers, grammar, formal format), and provide the complete corrected version." }}"
+            is AttachedDocumentPayload.Pdf ->
+                "USER (with attached PDF document '${effectivePayload.fileName}'): ${userText.ifBlank { "Read this PDF document carefully and summarize or process it as requested." }}"
+            is AttachedDocumentPayload.ExtractedText ->
+                "USER (with attached file '${effectivePayload.fileName}', type=${effectivePayload.mimeType}): ${userText.ifBlank { "Analyze and process this attached file clearly." }}\n[FILE_CONTENT]:\n${effectivePayload.text}"
+            null -> "USER: $userText"
         }
         val prompt = buildContextPrompt(
             userSection = userBlock,
@@ -264,15 +410,15 @@ class JarvisAiService(private val context: Context) {
             pendingConfirmation = pendingConfirmation,
             recentHistory = recentHistory
         )
-        val inputContent = if (attachedBitmap != null) {
-            content {
-                image(attachedBitmap)
-                text(prompt)
+        val inputContent = content {
+            when (effectivePayload) {
+                is AttachedDocumentPayload.Image -> image(effectivePayload.bitmap)
+                is AttachedDocumentPayload.Pdf -> inlineData(effectivePayload.bytes, "application/pdf")
+                else -> Unit
             }
-        } else {
-            content { text(prompt) }
+            text(prompt)
         }
-        val rawJson = if (attachedBitmap != null) {
+        val rawJson = if (effectivePayload != null) {
             runVisionWithFallback(inputContent)
         } else {
             runWithFallback(inputContent)
@@ -290,16 +436,27 @@ class JarvisAiService(private val context: Context) {
         memories: List<AssistantMemoryEntity>,
         pendingConfirmation: PendingConfirmationContext?,
         recentHistory: List<ConversationTurn>,
-        attachedBitmap: Bitmap? = null
+        attachedBitmap: Bitmap? = null,
+        attachedPayload: AttachedDocumentPayload? = null
     ): JarvisStructuredDecision = withContext(Dispatchers.IO) {
         ensureOnline(preferredLanguage)
-        val extraImageInstruction = if (attachedBitmap != null) {
-            "\nAn image/photo is also attached. Answer the user's spoken question about the attached image."
-        } else ""
+        val effectivePayload = attachedPayload ?: attachedBitmap?.let {
+            AttachedDocumentPayload.Image(it, "attached_photo.jpg")
+        }
+        val extraAttachmentInstruction = when (effectivePayload) {
+            is AttachedDocumentPayload.Image ->
+                "\nAn image/document photo ('${effectivePayload.fileName}') is also attached. Answer or process the user's spoken instruction on it."
+            is AttachedDocumentPayload.Pdf ->
+                "\nA PDF file ('${effectivePayload.fileName}') is also attached. Read it and process the user's spoken instruction on it."
+            is AttachedDocumentPayload.ExtractedText ->
+                "\nA document file ('${effectivePayload.fileName}') is attached with content:\n${effectivePayload.text}"
+            null -> ""
+        }
         val prompt = buildContextPrompt(
             userSection = """
                 USER_AUDIO: Listen carefully to the attached voice audio (Bengali, Banglish, or English).
-                Transcribe accurately into userTranscript. If there is only silence/noise with no speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.$extraImageInstruction
+                The user may speak very softly or whisper — listen closely to quiet voice before concluding there is no speech.
+                Transcribe accurately into userTranscript. If there is genuinely only dead silence/background hum with zero speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.$extraAttachmentInstruction
             """.trimIndent(),
             preferredLanguage = preferredLanguage,
             askBeforeActing = askBeforeActing,
@@ -312,17 +469,253 @@ class JarvisAiService(private val context: Context) {
         )
         val inputContent = content {
             inlineData(wavBytes, "audio/wav")
-            if (attachedBitmap != null) {
-                image(attachedBitmap)
+            when (effectivePayload) {
+                is AttachedDocumentPayload.Image -> image(effectivePayload.bitmap)
+                is AttachedDocumentPayload.Pdf -> inlineData(effectivePayload.bytes, "application/pdf")
+                else -> Unit
             }
             text(prompt)
         }
-        val rawJson = if (attachedBitmap != null) {
+        val rawJson = if (effectivePayload != null) {
             runVisionWithFallback(inputContent)
         } else {
             runWithFallback(inputContent)
         }
         parseStructuredDecision(rawJson, preferredLanguage)
+    }
+
+    suspend fun editDocumentImage(
+        inputBitmap: Bitmap,
+        editInstruction: String,
+        preferredLanguage: String
+    ): Bitmap = withContext(Dispatchers.IO) {
+        ensureOnline(preferredLanguage)
+        val prompt = """
+            Edit the attached document, official paper, letter, office form, certificate, ID/card, bill, invoice, or photo accurately according to the user's instruction:
+            "$editInstruction"
+            Strict instructions:
+            - Keep the original paper background, letterhead, official seals, stamps, signatures, watermarks, borders, lighting, texture, and all untouched elements completely unchanged.
+            - Match the existing printed font or handwriting style, weight, size, alignment, and ink color seamlessly when updating the requested name, designation, address, date, reference/serial number, amount, or spelling.
+            - Ensure every modified Bengali or English letter and digit is razor-sharp, properly spelled, neatly aligned, and naturally blended into the document.
+        """.trimIndent()
+
+        try {
+            val response = withTimeout(60_000L) {
+                imageEditModel.generateContent(
+                    content {
+                        image(inputBitmap)
+                        text(prompt)
+                    }
+                )
+            }
+            val editedBitmap = response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()
+                ?.image
+            editedBitmap ?: throw IllegalStateException(
+                if (preferredLanguage.startsWith("bn")) {
+                    "কাগজের ছবিটি এডিট করা যায়নি। পরিবর্তনের কথাটি আরেকটু স্পষ্ট করে বলুন বা লিখুন।"
+                } else {
+                    "No edited image was returned by the model. Please give a clearer instruction."
+                }
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Document image edit timed out", e)
+            throw IllegalStateException(
+                if (preferredLanguage.startsWith("bn")) {
+                    "কাগজের ছবিটি এডিট করতে ৬০ সেকেন্ডের বেশি সময় লেগেছে। অনুগ্রহ করে আবার চেষ্টা করুন।"
+                } else {
+                    "Image editing timed out after 60 seconds. Please try again."
+                },
+                e
+            )
+        } catch (e: QuotaExceededException) {
+            Log.e(TAG, "Image edit quota/billing exceeded", e)
+            throw IllegalStateException(
+                if (preferredLanguage.startsWith("bn")) {
+                    "ইমেজ এডিটিং সার্ভিসের ফ্রি কোটা পূর্ণ হয়েছে (Firebase Blaze প্ল্যান প্রয়োজন হতে পারে)।"
+                } else {
+                    "Image editing quota exceeded. Your Firebase project may require the Blaze plan."
+                },
+                e
+            )
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
+
+    suspend fun extractExcelTable(
+        sourceText: String,
+        attachedBitmap: Bitmap? = null,
+        attachedPayload: AttachedDocumentPayload? = null
+    ): Pair<String, List<List<String>>> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext "JarvisData" to emptyList()
+        }
+        val effectivePayload = attachedPayload ?: attachedBitmap?.let {
+            AttachedDocumentPayload.Image(it, "table_image.jpg")
+        }
+        val extraFileText = if (effectivePayload is AttachedDocumentPayload.ExtractedText) {
+            "\nAttached file content (${effectivePayload.fileName}):\n${effectivePayload.text}"
+        } else ""
+        val input = content {
+            when (effectivePayload) {
+                is AttachedDocumentPayload.Image -> image(effectivePayload.bitmap)
+                is AttachedDocumentPayload.Pdf -> inlineData(effectivePayload.bytes, "application/pdf")
+                else -> Unit
+            }
+            text(
+                """
+                Convert the following PDF/photo/file/text content into a clean Excel table.
+                First row must be column headers (e.g., ক্রমিক / বিবরণ / পরিমাণ or Date / Item / Amount).
+                Keep all Bengali and English text and numbers accurate.
+                Content:
+                $sourceText$extraFileText
+                """.trimIndent()
+            )
+        }
+        runCatching {
+            val raw = collectStreamWithTimeout(excelExtractorModel, input, timeoutMs = 20_000L)
+            val json = JSONObject(raw)
+            val title = json.optCleanString("sheetTitle").ifBlank { "JarvisData" }
+            val arr = json.optJSONArray("rows")
+            val rows = mutableListOf<List<String>>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val rowArr = arr.optJSONArray(i) ?: continue
+                    val row = (0 until rowArr.length()).map { j -> rowArr.optString(j, "").trim() }
+                    if (row.any { it.isNotEmpty() }) rows.add(row)
+                }
+            }
+            title to rows
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Excel table extraction fallback to local parser", e)
+        }.getOrElse { "JarvisData" to emptyList<List<String>>() }
+    }
+
+    suspend fun convertAttachmentToDocument(
+        payload: AttachedDocumentPayload,
+        targetFormat: DocumentExportFormat,
+        preferredLanguage: String
+    ): Triple<String, String, List<List<String>>> = withContext(Dispatchers.IO) {
+        val defaultTitle = payload.fileName.substringBeforeLast('.').ifBlank { "Jarvis Document" }
+        if (payload is AttachedDocumentPayload.ExtractedText && targetFormat == DocumentExportFormat.WORD && !isNetworkAvailable()) {
+            return@withContext Triple(defaultTitle, payload.text, emptyList())
+        }
+        ensureOnline(preferredLanguage)
+
+        val formatGoal = when (targetFormat) {
+            DocumentExportFormat.WORD -> "a clean, well-structured Microsoft Word (.docx) document"
+            DocumentExportFormat.EXCEL -> "a clean structured Microsoft Excel (.xlsx) spreadsheet with proper header row and aligned data rows"
+            DocumentExportFormat.PDF -> "a clean, well-structured PDF document"
+        }
+        val extraText = if (payload is AttachedDocumentPayload.ExtractedText) {
+            "\nSource file content (${payload.fileName}, ${payload.mimeType}):\n${payload.text}"
+        } else ""
+
+        val input = content {
+            when (payload) {
+                is AttachedDocumentPayload.Image -> image(payload.bitmap)
+                is AttachedDocumentPayload.Pdf -> inlineData(payload.bytes, "application/pdf")
+                is AttachedDocumentPayload.ExtractedText -> Unit
+            }
+            text(
+                """
+                Convert the attached government, official, or personal file/PDF/photo ('${payload.fileName}') into $formatGoal verbatim ("হুবুহু").
+                Strict fidelity requirements:
+                - Preserve EVERY original line, heading, name, father/mother/spouse name, designation, address, reference/serial/ID number, date, table column, figure, and total verbatim without omitting, paraphrasing, or summarizing.
+                - Keep the exact original language (Bengali, English, or bilingual) and line/table structure.
+                - Do NOT use markdown symbols (*, #, `).
+                - Put a concise accurate title in documentTitle.
+                - Put the complete, faithfully preserved formatted document body in bodyText (for Excel, also include clean pipe-separated lines).
+                - If target is EXCEL (or if there is tabular data / key-value fields), populate rows as a 2D array with exact column headers in rows[0].$extraText
+                """.trimIndent()
+            )
+        }
+
+        val raw = try {
+            collectStreamWithTimeout(documentConverterModel, input, timeoutMs = 42_000L)
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                collectStreamWithTimeout(documentConverterFallbackModel, input, timeoutMs = 24_000L)
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            if (isQuotaOrTransientError(e)) {
+                collectStreamWithTimeout(documentConverterFallbackModel, input, timeoutMs = 24_000L)
+            } else {
+                throw e
+            }
+        }
+
+        val json = JSONObject(raw)
+        val title = json.optCleanString("documentTitle").ifBlank { defaultTitle }
+        val body = cleanMarkdownForSpeech(json.optCleanString("bodyText")).ifBlank {
+            if (payload is AttachedDocumentPayload.ExtractedText) payload.text else title
+        }
+        val arr = json.optJSONArray("rows")
+        val rows = mutableListOf<List<String>>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val rowArr = arr.optJSONArray(i) ?: continue
+                val row = (0 until rowArr.length()).map { j -> rowArr.optString(j, "").trim() }
+                if (row.any { it.isNotEmpty() }) rows.add(row)
+            }
+        }
+        Triple(title, body, rows)
+    }
+
+    suspend fun researchVerifiedAnswer(
+        question: String,
+        preferredLanguage: String,
+        recentHistory: List<ConversationTurn>,
+        memories: List<AssistantMemoryEntity>
+    ): Pair<String, List<String>> = withContext(Dispatchers.IO) {
+        ensureOnline(preferredLanguage)
+        val timeFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+        val contextSnippet = recentHistory.takeLast(4).joinToString("\n") { t ->
+            if (t.isUser) "User: ${t.text.take(120)}" else "Jarvis: ${t.text.take(120)}"
+        }
+        val memorySnippet = memories.take(6).joinToString("; ") { "${it.category}: ${it.content}" }
+        val researchPrompt = """
+            Current date/time: ${timeFmt.format(Date())}
+            Reply language: $preferredLanguage
+            User profile/rules: ${memorySnippet.ifBlank { "None" }}
+            Recent conversation context: ${contextSnippet.ifBlank { "None" }}
+            Carefully research, verify every detail, and answer accurately without guessing:
+            $question
+        """.trimIndent()
+
+        try {
+            val response = withTimeout(26_000L) {
+                verifiedResearchModel.generateContent(researchPrompt)
+            }
+            val cleaned = cleanMarkdownForSpeech(response.text.orEmpty())
+            val queries = response.candidates.firstOrNull()
+                ?.groundingMetadata
+                ?.webSearchQueries
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.take(3)
+                .orEmpty()
+            if (cleaned.isNotBlank()) {
+                return@withContext cleaned to queries
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = (e.message.orEmpty() + (e.cause?.message.orEmpty())).lowercase(Locale.US)
+            if (msg.contains("app check") || msg.contains("appcheck") || msg.contains("attestation")) {
+                throw e
+            }
+            Log.w(TAG, "Google Search grounding fallback to strict verification model", e)
+        }
+
+        val fallbackText = collectStreamWithTimeout(verifiedFallbackModel, content { text(researchPrompt) }, timeoutMs = 20_000L)
+        cleanMarkdownForSpeech(fallbackText) to emptyList()
     }
 
     suspend fun detectWakeWordFromAudio(wavBytes: ByteArray): Pair<Boolean, String?> =
@@ -333,7 +726,7 @@ class JarvisAiService(private val context: Context) {
                     inlineData(wavBytes, "audio/wav")
                     text(
                         """
-                        Listen to this short audio clip. Did the speaker call the assistant by name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis")?
+                        Listen closely to this short audio clip — the user may have whispered or spoken very softly. Did the speaker call the assistant by name ("জার্ভিস", "জারভিস", "যার বিষ", "জার্বিস", "জাবিস", "Jarvis", "Hey Jarvis", "Javis")?
                         Return JSON: isWakeWord (boolean), commandAfterWakeWord (string, empty if only name called), transcript (string).
                         """.trimIndent()
                     )
@@ -350,6 +743,15 @@ class JarvisAiService(private val context: Context) {
                 false to null
             }
         }
+
+    private fun cleanMarkdownForSpeech(text: String): String {
+        return text
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(Regex("(?m)^#{1,6}\\s*"), "")
+            .trim()
+    }
 
     private fun ensureOnline(preferredLanguage: String) {
         if (!isNetworkAvailable()) {
@@ -374,7 +776,7 @@ class JarvisAiService(private val context: Context) {
         pendingConfirmation: PendingConfirmationContext?,
         recentHistory: List<ConversationTurn>
     ): String {
-        val timeFmt = SimpleDateFormat("hh:mm a, dd MMM", Locale.getDefault())
+        val timeFmt = SimpleDateFormat("hh:mm a, dd MMM yyyy", Locale.getDefault())
         val unreadEvents = inboxEvents.filter { !it.isRead }
         val contextEvents = if (unreadEvents.isNotEmpty()) unreadEvents.take(8) else inboxEvents.take(6)
 
@@ -446,10 +848,10 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runWithFallback(input: Content): String {
         return try {
-            collectStreamWithTimeout(primaryModel, input, timeoutMs = 11_000L)
+            collectStreamWithTimeout(primaryModel, input, timeoutMs = 12_000L)
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) {
-                Log.w(TAG, "Primary flash-lite timed out at 11s, falling back to gemini-3.8-flash", e)
+                Log.w(TAG, "Primary flash-lite timed out at 12s, falling back to gemini-3.8-flash", e)
                 runFallbackModel(input)
             } else {
                 throw e
@@ -467,7 +869,7 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runFallbackModel(input: Content): String {
         return try {
-            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 16_000L)
+            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 18_000L)
         } catch (fallbackEx: TimeoutCancellationException) {
             Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
             throw fallbackEx
@@ -573,6 +975,7 @@ class JarvisAiService(private val context: Context) {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .take(3)
+        val needsResearch = json.optBoolean("needsResearch", false)
 
         return JarvisStructuredDecision(
             userTranscript = userTranscript,
@@ -585,7 +988,8 @@ class JarvisAiService(private val context: Context) {
             expectsFollowUp = expectsFollowUp,
             memoryUpdates = memoryUpdates,
             memoryToForget = memoryToForget,
-            suggestedFollowUps = suggestedFollowUps
+            suggestedFollowUps = suggestedFollowUps,
+            needsResearch = needsResearch
         )
     }
 }

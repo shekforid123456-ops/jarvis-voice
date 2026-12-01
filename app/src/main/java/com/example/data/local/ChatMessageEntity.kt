@@ -10,5 +10,6 @@ data class ChatMessageEntity(
     val isUser: Boolean,
     val text: String,
     val tagLabel: String? = null,
+    val imagePath: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )

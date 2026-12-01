@@ -6,14 +6,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -22,29 +27,37 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,8 +69,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -68,11 +81,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.actions.ExportedDocumentResult
 import com.example.data.local.EventType
 import com.example.ui.screens.ControlsScreen
 import com.example.ui.screens.InboxBriefingScreen
 import com.example.ui.screens.JarvisConsoleScreen
 import com.example.ui.screens.MemoryLearningScreen
+import kotlinx.coroutines.launch
 
 enum class JarvisTab {
     CONSOLE,
@@ -149,11 +164,27 @@ fun JarvisApp(
         }
     }
 
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachDocumentUri(uri.toString())
+        }
+    }
+
     LaunchedEffect(uiState.errorMessage) {
         val err = uiState.errorMessage
         if (!err.isNullOrBlank()) {
             snackbarHostState.showSnackbar(err)
             viewModel.dismissError()
+        }
+    }
+
+    LaunchedEffect(uiState.toastMessage) {
+        val toast = uiState.toastMessage
+        if (!toast.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toast)
+            viewModel.dismissToast()
         }
     }
 
@@ -209,25 +240,42 @@ fun JarvisApp(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 700.dp
+        val density = LocalDensity.current
+        val isKeyboardOpen = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.navigationBarsPadding()
-                    ) {
-                        JarvisTab.entries.forEach { tab ->
-                            NavigationBarItem(
-                                selected = currentTab == tab,
-                                onClick = { currentTab = tab },
-                                icon = { TabIcon(tab = tab, unreadCount = uiState.unreadCount) },
-                                label = { Text(tabLabel(tab, isBn)) },
-                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                            )
+                if (!useNavRail && !isKeyboardOpen) {
+                    Column {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            thickness = 1.dp
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.navigationBarsPadding()
+                        ) {
+                            JarvisTab.entries.forEach { tab ->
+                                val isSelected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = { currentTab = tab },
+                                    icon = { TabIcon(tab = tab, selected = isSelected, unreadCount = uiState.unreadCount) },
+                                    label = { Text(tabLabel(tab, isBn)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -237,14 +285,16 @@ fun JarvisApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 if (useNavRail) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         JarvisTab.entries.forEach { tab ->
+                            val isSelected = currentTab == tab
                             NavigationRailItem(
-                                selected = currentTab == tab,
+                                selected = isSelected,
                                 onClick = { currentTab = tab },
-                                icon = { TabIcon(tab = tab, unreadCount = uiState.unreadCount) },
+                                icon = { TabIcon(tab = tab, selected = isSelected, unreadCount = uiState.unreadCount) },
                                 label = { Text(tabLabel(tab, isBn)) },
                                 modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
                             )
@@ -252,7 +302,13 @@ fun JarvisApp(
                     }
                 }
 
-                when (currentTab) {
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 190),
+                    label = "tab_crossfade",
+                    modifier = Modifier.weight(1f).fillMaxSize()
+                ) { activeTab ->
+                    when (activeTab) {
                     JarvisTab.CONSOLE -> JarvisConsoleScreen(
                         uiState = uiState,
                         onOrbClick = handleOrbClick,
@@ -260,6 +316,7 @@ fun JarvisApp(
                         onConfirmPending = { viewModel.confirmPendingAction() },
                         onCancelPending = { viewModel.cancelPendingAction() },
                         onStopSpeaking = { viewModel.stopSpeaking() },
+                        onEndVoiceConversation = { viewModel.endVoiceConversation() },
                         onEnableListener = handleOpenNotificationAccess,
                         onToggleLanguage = {
                             val next = if (isBn) "en-US" else "bn-BD"
@@ -268,6 +325,7 @@ fun JarvisApp(
                         onToggleWakeWord = {
                             handleWakeWordChange(!uiState.preferences.wakeWordEnabled)
                         },
+                        onToggleVoiceGender = { viewModel.toggleVoiceGenderQuick() },
                         onRequestMicPermission = {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
@@ -281,13 +339,46 @@ fun JarvisApp(
                                 )
                             }
                         },
+                        onExportMessage = { format, text, imagePath ->
+                            viewModel.exportMessageAs(format, text, imagePath)
+                        },
+                        onSaveImageToGallery = { viewModel.saveEditedImageToGallery(it) },
+                        onShareDocumentImage = { imagePath ->
+                            val shared = viewModel.shareDocumentImage(imagePath)
+                            if (!shared) {
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (isBn) "ছবিটি শেয়ার করা যায়নি।" else "Could not share image."
+                                    )
+                                }
+                            }
+                        },
+                        onReattachForEdit = { viewModel.reattachImageForMoreEdits(it) },
                         onPickPhotoClick = {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
+                        onPickFileClick = {
+                            filePickerLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "image/*",
+                                    "text/*",
+                                    "application/msword",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.ms-excel",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "*/*"
+                                )
+                            )
+                        },
+                        onConvertAttachment = { format ->
+                            viewModel.convertPendingAttachmentTo(format)
+                        },
                         onClearAttachment = { viewModel.clearAttachedImage() },
                         onConsumePrefill = { viewModel.consumePrefillDraft() },
+                        onClearChat = { viewModel.clearChatHistory() },
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -338,6 +429,7 @@ fun JarvisApp(
                         onSpeakRepliesChange = { viewModel.setSpeakReplies(it) },
                         onLanguageSelect = { viewModel.setLanguageCode(it) },
                         onVoiceSelect = { viewModel.setVoiceName(it) },
+                        onPreviewVoice = { viewModel.previewCurrentVoice() },
                         onSpeechSpeedChange = { viewModel.setSpeechSpeed(it) },
                         onRunVoiceExample = { exampleCmd ->
                             currentTab = JarvisTab.CONSOLE
@@ -365,6 +457,7 @@ fun JarvisApp(
                         onClearChatHistory = { viewModel.clearChatHistory() },
                         modifier = Modifier.fillMaxSize()
                     )
+                    }
                 }
             }
         }
@@ -400,6 +493,103 @@ fun JarvisApp(
             onDismiss = { viewModel.dismissAppCheckHelpDialog() }
         )
     }
+
+    uiState.lastExportedFile?.let { exported ->
+        ExportedDocumentDialog(
+            exported = exported,
+            isBn = isBn,
+            onOpen = {
+                if (!viewModel.openExportedFile(exported)) {
+                    uiScope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (isBn) "ফাইলটি খোলার মতো কোনো অ্যাপ পাওয়া যায়নি; Downloads/JarvisVoice ফোল্ডারে সেভ হয়েছে।"
+                            else "No viewer app found; file is saved in Downloads/JarvisVoice."
+                        )
+                    }
+                }
+            },
+            onShare = {
+                viewModel.shareExportedFile(exported)
+            },
+            onDismiss = { viewModel.dismissLastExportedFile() }
+        )
+    }
+}
+
+@Composable
+private fun ExportedDocumentDialog(
+    exported: ExportedDocumentResult,
+    isBn: Boolean,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (isBn) "${exported.format.displayBn} প্রস্তুত" else "${exported.format.displayEn} Ready"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = exported.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Text(
+                    text = if (isBn) {
+                        "ফাইলটি আপনার ফোনের Downloads/JarvisVoice ফোল্ডারে সেভ হয়েছে। চাইলে এখান থেকেই সরাসরি খুলতে বা শেয়ার করতে পারেন:"
+                    } else {
+                        "Saved to Downloads/JarvisVoice. You can open or share it directly below:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onOpen,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exported_file_open_button")
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "অ্যাপে খুলুন" else "Open File")
+                    }
+                    OutlinedButton(
+                        onClick = onShare,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exported_file_share_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "শেয়ার করুন" else "Share File")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isBn) "ঠিক আছে" else "Done")
+            }
+        }
+    )
 }
 
 @Composable
@@ -570,20 +760,19 @@ private fun NotificationAccessGuideDialog(
 }
 
 @Composable
-private fun TabIcon(tab: JarvisTab, unreadCount: Int) {
-    when (tab) {
-        JarvisTab.CONSOLE -> Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
-        JarvisTab.INBOX -> {
-            if (unreadCount > 0) {
-                BadgedBox(badge = { Badge { Text(unreadCount.toString()) } }) {
-                    Icon(Icons.Rounded.MarkEmailUnread, contentDescription = null)
-                }
-            } else {
-                Icon(Icons.Rounded.MarkEmailUnread, contentDescription = null)
-            }
+private fun TabIcon(tab: JarvisTab, selected: Boolean, unreadCount: Int) {
+    val icon = when (tab) {
+        JarvisTab.CONSOLE -> if (selected) Icons.Rounded.AutoAwesome else Icons.Outlined.AutoAwesome
+        JarvisTab.INBOX -> if (selected) Icons.Rounded.MarkEmailUnread else Icons.Outlined.MarkEmailUnread
+        JarvisTab.MEMORY -> if (selected) Icons.Rounded.Psychology else Icons.Outlined.Psychology
+        JarvisTab.CONTROLS -> if (selected) Icons.Rounded.Tune else Icons.Outlined.Tune
+    }
+    if (tab == JarvisTab.INBOX && unreadCount > 0) {
+        BadgedBox(badge = { Badge { Text(unreadCount.toString()) } }) {
+            Icon(icon, contentDescription = null)
         }
-        JarvisTab.MEMORY -> Icon(Icons.Rounded.Psychology, contentDescription = null)
-        JarvisTab.CONTROLS -> Icon(Icons.Rounded.Tune, contentDescription = null)
+    } else {
+        Icon(icon, contentDescription = null)
     }
 }
 

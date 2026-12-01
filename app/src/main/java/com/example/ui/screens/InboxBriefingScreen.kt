@@ -145,9 +145,10 @@ fun InboxBriefingScreen(
         if (!uiState.isNotificationAccessEnabled) {
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -284,21 +285,18 @@ private fun InboxEventCard(
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (!event.isRead) {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            }
+            containerColor = MaterialTheme.colorScheme.surface
         ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (!event.isRead) 2.dp else 1.dp),
         border = BorderStroke(
-            width = 1.dp,
+            width = if (!event.isRead) 1.dp else 0.7.dp,
             color = if (!event.isRead) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
             } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
             }
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("inbox_card_${event.id}")

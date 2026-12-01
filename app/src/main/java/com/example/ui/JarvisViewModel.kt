@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.example.actions.DocumentExportFormat
+import com.example.actions.ExportedDocumentResult
 import com.example.data.local.EventType
 import com.example.data.local.InboxEventEntity
 import com.example.data.local.MemoryCategory
@@ -28,6 +30,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun stopSpeaking() = coordinator.stopSpeaking()
 
+    fun endVoiceConversation() = coordinator.endVoiceConversation()
+
     fun requestBriefingNow() = coordinator.requestBriefingNow()
 
     fun readSpecificEventNow(event: InboxEventEntity) = coordinator.readSpecificEventNow(event)
@@ -41,6 +45,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun copyTextToClipboard(text: String) = coordinator.copyTextToClipboard(text)
 
     fun attachImageUri(uriString: String?) = coordinator.attachImageUri(uriString)
+
+    fun attachDocumentUri(uriString: String?) = coordinator.attachDocumentUri(uriString)
+
+    fun convertPendingAttachmentTo(format: DocumentExportFormat) =
+        coordinator.convertPendingAttachmentTo(format)
 
     fun clearAttachedImage() = coordinator.clearAttachedImage()
 
@@ -77,6 +86,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setVoiceName(voiceName: String) = coordinator.setVoiceName(voiceName)
 
+    fun toggleVoiceGenderQuick() = coordinator.toggleVoiceGenderQuick()
+
+    fun previewCurrentVoice() = coordinator.previewCurrentVoice()
+
     fun setSpeechSpeed(speed: Float) = coordinator.setSpeechSpeed(speed)
 
     fun openNotificationListenerSettings() = coordinator.openNotificationListenerSettings()
@@ -84,6 +97,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun openAppInfoSettings() = coordinator.openAppInfoSettings()
 
     fun sendDiagnosticSelfTest(type: EventType) = coordinator.sendDiagnosticSelfTest(type)
+
+    fun exportMessageAs(
+        format: DocumentExportFormat,
+        text: String,
+        imagePath: String? = null
+    ) = coordinator.exportMessageAs(format, text, imagePath)
+
+    fun saveEditedImageToGallery(imagePath: String) = coordinator.saveEditedImageToGallery(imagePath)
+
+    fun shareDocumentImage(imagePath: String): Boolean = coordinator.shareDocumentImage(imagePath)
+
+    fun reattachImageForMoreEdits(imagePath: String) = coordinator.reattachImageForMoreEdits(imagePath)
+
+    fun openExportedFile(file: ExportedDocumentResult): Boolean = coordinator.openExportedFile(file)
+
+    fun shareExportedFile(file: ExportedDocumentResult): Boolean = coordinator.shareExportedFile(file)
+
+    fun dismissLastExportedFile() = coordinator.dismissLastExportedFile()
+
+    fun dismissToast() = coordinator.dismissToast()
 
     fun dismissError() = coordinator.dismissError()
 

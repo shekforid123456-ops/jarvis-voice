@@ -7,10 +7,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 private val JarvisDarkColorScheme = darkColorScheme(
-    primary = JarvisCyan,
+    primary = JarvisCyanGlow,
     onPrimary = ObsidianVoid,
     primaryContainer = JarvisTealContainer,
-    onPrimaryContainer = JarvisCyanGlow,
+    onPrimaryContainer = Color(0xFFBAE6FD),
     secondary = JarvisEmerald,
     onSecondary = ObsidianVoid,
     secondaryContainer = JarvisEmeraldContainer,
@@ -36,26 +36,33 @@ private val JarvisDarkColorScheme = darkColorScheme(
 private val JarvisLightColorScheme = lightColorScheme(
     primary = DaylightCyan,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF0C4A6E),
-    secondary = JarvisEmerald,
+    primaryContainer = DaylightCyanContainer,
+    onPrimaryContainer = DaylightCyanOnContainer,
+    secondary = DaylightEmerald,
     onSecondary = Color.White,
-    tertiary = JarvisAmber,
+    secondaryContainer = DaylightEmeraldContainer,
+    onSecondaryContainer = DaylightEmeraldOnContainer,
+    tertiary = DaylightAmber,
     onTertiary = Color.White,
+    tertiaryContainer = DaylightAmberContainer,
+    onTertiaryContainer = DaylightAmberOnContainer,
     background = DaylightCanvas,
     onBackground = DaylightText,
     surface = DaylightSurface,
     onSurface = DaylightText,
     surfaceVariant = DaylightCard,
     onSurfaceVariant = DaylightMuted,
-    outline = Color(0xFFCBD5E1),
-    error = JarvisCoral,
-    onError = Color.White
+    surfaceContainerHigh = DaylightCardHigh,
+    outline = DaylightOutline,
+    error = DaylightCoral,
+    onError = Color.White,
+    errorContainer = DaylightCoralContainer,
+    onErrorContainer = DaylightCoralOnContainer
 )
 
 @Composable
 fun JarvisVoiceTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) JarvisDarkColorScheme else JarvisLightColorScheme

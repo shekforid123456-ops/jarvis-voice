@@ -20,7 +20,7 @@ data class JarvisPreferences(
     val speakReplies: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val alwaysOnBackground: Boolean = true,
-    val voiceName: String = "Orus",
+    val voiceName: String = "Charon",
     val speechSpeed: Float = 1.0f
 )
 
@@ -45,7 +45,7 @@ class UserPreferencesRepository(private val context: Context) {
             speakReplies = prefs[Keys.SPEAK_REPLIES] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             alwaysOnBackground = prefs[Keys.ALWAYS_ON_BACKGROUND] ?: true,
-            voiceName = prefs[Keys.VOICE_NAME] ?: "Orus",
+            voiceName = prefs[Keys.VOICE_NAME] ?: "Charon",
             speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f)
         )
     }

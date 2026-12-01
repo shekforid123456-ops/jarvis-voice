@@ -61,6 +61,7 @@ fun ControlsScreen(
     onSpeakRepliesChange: (Boolean) -> Unit,
     onLanguageSelect: (String) -> Unit,
     onVoiceSelect: (String) -> Unit,
+    onPreviewVoice: () -> Unit,
     onSpeechSpeedChange: (Float) -> Unit,
     onRunVoiceExample: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
@@ -88,9 +89,10 @@ fun ControlsScreen(
         )
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -106,9 +108,9 @@ fun ControlsScreen(
                 SettingSwitchRow(
                     title = if (isBn) "\"জার্ভিস\" বললেই সক্রিয় হবে" else "\"Jarvis\" Wake-Word Mode",
                     subtitle = if (isBn) {
-                        "আপনি \"জার্ভিস\" বললেই সাথে সাথে শুনে উত্তর দেবে।"
+                        "আপনি \"জার্ভিস\" বললেই কথা শুরু করবে এবং থামতে না বলা পর্যন্ত কথা চালিয়ে যাবে।"
                     } else {
-                        "Listens continuously and activates as soon as you say \"Jarvis\"."
+                        "Starts continuous voice conversation when you say \"Jarvis\" until you tell it to stop."
                     },
                     checked = uiState.preferences.wakeWordEnabled,
                     onCheckedChange = onWakeWordChange,
@@ -142,9 +144,9 @@ fun ControlsScreen(
                 SettingSwitchRow(
                     title = if (isBn) "প্রশ্নের পর স্বয়ংক্রিয় মাইক" else "Auto Follow-up Mic",
                     subtitle = if (isBn) {
-                        "জার্ভিস \"আমি কি পড়বো?\" জিজ্ঞেস করার সাথে সাথে আপনার উত্তর শোনার জন্য মাইক চালু করবে।"
+                        "ভয়েস কথোপকথনে প্রতিটি উত্তরের পর স্বয়ংক্রিয়ভাবে আপনার পরবর্তী কথা শোনার জন্য মাইক চালু থাকবে।"
                     } else {
-                        "Automatically listens for your yes/no reply after Jarvis asks a question."
+                        "Automatically keeps listening for your next reply during active voice conversation."
                     },
                     checked = uiState.preferences.autoFollowUpMic,
                     onCheckedChange = onAutoFollowUpChange,
@@ -152,11 +154,11 @@ fun ControlsScreen(
                 )
 
                 SettingSwitchRow(
-                    title = if (isBn) "উত্তর মুখে পড়ে শোনানো" else "Speak Replies Aloud",
+                    title = if (isBn) "ভয়েস সেশনে মুখে উত্তর শোনানো" else "Speak Replies in Voice Chat",
                     subtitle = if (isBn) {
-                        "টেক্সটের পাশাপাশি ভয়েসে উত্তর শুনুন।"
+                        "শুধু \"জার্ভিস\" বলে বা মাইকে কথা বললে মুখে উত্তর শোনাবে; টাইপ করলে শুধু লেখা আসবে।"
                     } else {
-                        "Speak assistant responses aloud via Text-to-Speech."
+                        "Speaks aloud during voice conversations; typed questions always show text only."
                     },
                     checked = uiState.preferences.speakReplies,
                     onCheckedChange = onSpeakRepliesChange,
@@ -185,16 +187,33 @@ fun ControlsScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (isBn) "জার্ভিসের কণ্ঠ (ছেলে / মেয়ে)" else "Jarvis Voice (Male / Female)",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBn) "জার্ভিসের কণ্ঠ (ছেলে / মেয়ে)" else "Jarvis Voice (Male / Female)",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        OutlinedButton(
+                            onClick = onPreviewVoice,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("preview_voice_button")
+                        ) {
+                            Text(
+                                text = if (isBn) "কণ্ঠ শুনুন" else "Test Voice",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                     val isFemaleSelected = VoicePipeline.isFemaleVoice(uiState.preferences.voiceName)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !isFemaleSelected,
                             onClick = {
-                                if (isFemaleSelected) onVoiceSelect("Orus")
+                                if (isFemaleSelected) onVoiceSelect("Charon")
                             },
                             label = { Text(if (isBn) "ছেলের কণ্ঠ (Male)" else "Male Voice") },
                             modifier = Modifier.testTag("voice_gender_male")
@@ -208,14 +227,23 @@ fun ControlsScreen(
                             modifier = Modifier.testTag("voice_gender_female")
                         )
                     }
-                    val voices = listOf(
-                        "Orus" to (if (isBn) "গম্ভীর ছেলে (Orus)" else "Orus (Deep Male)"),
-                        "Charon" to (if (isBn) "স্পষ্ট ছেলে (Charon)" else "Charon (Clear Male)"),
-                        "Aoede" to (if (isBn) "মৃদু মেয়ে (Aoede)" else "Aoede (Warm Female)"),
-                        "Kore" to (if (isBn) "উজ্জ্বল মেয়ে (Kore)" else "Kore (Bright Female)")
+                    val maleVoices = listOf(
+                        "Charon" to (if (isBn) "স্বাভাবিক ছেলে (Charon)" else "Charon (Clear Male)"),
+                        "Puck" to (if (isBn) "তরুণ ও প্রাণবন্ত (Puck)" else "Puck (Warm Young Male)"),
+                        "Orus" to (if (isBn) "গম্ভীর ছেলে (Orus)" else "Orus (Deep Male)")
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        voices.take(2).forEach { (id, label) ->
+                    val femaleVoices = listOf(
+                        "Aoede" to (if (isBn) "মিষ্টি ও স্বাভাবিক মেয়ে (Aoede)" else "Aoede (Natural Female)"),
+                        "Kore" to (if (isBn) "স্পষ্ট ও দৃঢ় মেয়ে (Kore)" else "Kore (Clear Female)"),
+                        "Leda" to (if (isBn) "কোমল তরুণী মেয়ে (Leda)" else "Leda (Youthful Female)")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        maleVoices.forEach { (id, label) ->
                             FilterChip(
                                 selected = uiState.preferences.voiceName == id,
                                 onClick = { onVoiceSelect(id) },
@@ -224,8 +252,13 @@ fun ControlsScreen(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        voices.drop(2).forEach { (id, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        femaleVoices.forEach { (id, label) ->
                             FilterChip(
                                 selected = uiState.preferences.voiceName == id,
                                 onClick = { onVoiceSelect(id) },
@@ -262,9 +295,10 @@ fun ControlsScreen(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -316,9 +350,10 @@ fun ControlsScreen(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -379,9 +414,10 @@ fun ControlsScreen(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -455,9 +491,10 @@ fun ControlsScreen(
         val debugToken = uiState.appCheckDebugToken
         if (!debugToken.isNullOrBlank()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

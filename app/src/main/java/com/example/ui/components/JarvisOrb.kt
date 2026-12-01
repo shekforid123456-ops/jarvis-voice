@@ -22,7 +22,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,10 +41,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.AssistantStatus
-import com.example.ui.theme.JarvisAmber
-import com.example.ui.theme.JarvisCyan
+import com.example.ui.theme.DaylightAmber
+import com.example.ui.theme.DaylightCyan
+import com.example.ui.theme.DaylightCyanDeep
+import com.example.ui.theme.DaylightEmerald
 import com.example.ui.theme.JarvisCyanGlow
-import com.example.ui.theme.JarvisEmerald
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -55,7 +55,7 @@ fun JarvisOrb(
     rmsLevel: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    orbSize: Dp = 152.dp
+    orbSize: Dp = 112.dp
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "jarvis_orb_anim")
 
@@ -63,7 +63,7 @@ fun JarvisOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse_phase"
@@ -74,23 +74,11 @@ fun JarvisOrb(
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (status == AssistantStatus.THINKING) 2200 else 9000,
+                durationMillis = if (status == AssistantStatus.THINKING) 1800 else 8000,
                 easing = LinearEasing
             )
         ),
         label = "rotation_deg"
-    )
-
-    val counterRotationDeg by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (status == AssistantStatus.THINKING) 3200 else 13000,
-                easing = LinearEasing
-            )
-        ),
-        label = "counter_rotation_deg"
     )
 
     val smoothedRms by animateFloatAsState(
@@ -101,24 +89,24 @@ fun JarvisOrb(
 
     val primaryAccent by animateColorAsState(
         targetValue = when (status) {
-            AssistantStatus.IDLE -> JarvisCyan
-            AssistantStatus.LISTENING -> JarvisEmerald
+            AssistantStatus.IDLE -> DaylightCyan
+            AssistantStatus.LISTENING -> DaylightEmerald
             AssistantStatus.THINKING -> JarvisCyanGlow
-            AssistantStatus.SPEAKING -> JarvisCyan
-            AssistantStatus.AWAITING_CONFIRMATION -> JarvisAmber
+            AssistantStatus.SPEAKING -> DaylightCyan
+            AssistantStatus.AWAITING_CONFIRMATION -> DaylightAmber
         },
         label = "orb_primary_color"
     )
 
-    val secondaryAccent by animateColorAsState(
+    val deepAccent by animateColorAsState(
         targetValue = when (status) {
-            AssistantStatus.IDLE -> Color(0xFF0284C7)
-            AssistantStatus.LISTENING -> JarvisCyan
-            AssistantStatus.THINKING -> Color(0xFF38BDF8)
-            AssistantStatus.SPEAKING -> JarvisEmerald
-            AssistantStatus.AWAITING_CONFIRMATION -> Color(0xFFFB923C)
+            AssistantStatus.IDLE -> DaylightCyanDeep
+            AssistantStatus.LISTENING -> Color(0xFF0F766E)
+            AssistantStatus.THINKING -> DaylightCyan
+            AssistantStatus.SPEAKING -> DaylightEmerald
+            AssistantStatus.AWAITING_CONFIRMATION -> Color(0xFFB45309)
         },
-        label = "orb_secondary_color"
+        label = "orb_deep_color"
     )
 
     val statusDescription = when (status) {
@@ -153,15 +141,15 @@ fun JarvisOrb(
         Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = size.minDimension / 2f
-            val dynamicBoost = smoothedRms * maxR * 0.16f
-            val breathe = pulsePhase * maxR * 0.06f
+            val dynamicBoost = smoothedRms * maxR * 0.14f
+            val breathe = pulsePhase * maxR * 0.055f
 
-            // Outer ambient halo
+            // Soft crisp ambient halo
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryAccent.copy(alpha = 0.28f + smoothedRms * 0.18f),
-                        primaryAccent.copy(alpha = 0.06f),
+                        primaryAccent.copy(alpha = 0.24f + smoothedRms * 0.18f),
+                        primaryAccent.copy(alpha = 0.08f),
                         Color.Transparent
                     ),
                     center = center,
@@ -171,96 +159,92 @@ fun JarvisOrb(
                 radius = maxR
             )
 
-            // Outer acoustic ring
-            val outerRingR = maxR * 0.74f + breathe + dynamicBoost
+            // Crisp outer acoustic pulse ring
+            val outerRingR = maxR * 0.78f + breathe + dynamicBoost
             drawCircle(
-                color = primaryAccent.copy(alpha = 0.30f),
+                color = primaryAccent.copy(alpha = 0.26f),
                 radius = outerRingR,
                 center = center,
                 style = Stroke(width = 1.6.dp.toPx())
             )
 
-            // Dual counter-rotating HUD arcs
-            val outerArcR = maxR * 0.80f + dynamicBoost * 0.65f
-            val outerArcOffset = Offset(center.x - outerArcR, center.y - outerArcR)
-            val outerArcSize = Size(outerArcR * 2f, outerArcR * 2f)
+            // Clean rotating jewel orbital arc
+            val arcR = maxR * 0.72f + dynamicBoost * 0.6f
+            val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
+            val arcSize = Size(arcR * 2f, arcR * 2f)
             drawArc(
-                color = primaryAccent.copy(alpha = 0.72f),
+                color = primaryAccent.copy(alpha = 0.80f),
                 startAngle = rotationDeg,
-                sweepAngle = 72f,
+                sweepAngle = 82f,
                 useCenter = false,
-                topLeft = outerArcOffset,
-                size = outerArcSize,
+                topLeft = arcTopLeft,
+                size = arcSize,
                 style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
             )
             drawArc(
-                color = secondaryAccent.copy(alpha = 0.55f),
+                color = deepAccent.copy(alpha = 0.45f),
                 startAngle = rotationDeg + 180f,
-                sweepAngle = 54f,
+                sweepAngle = 60f,
                 useCenter = false,
-                topLeft = outerArcOffset,
-                size = outerArcSize,
+                topLeft = arcTopLeft,
+                size = arcSize,
                 style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            val innerArcR = maxR * 0.54f + breathe * 0.4f
-            val innerArcOffset = Offset(center.x - innerArcR, center.y - innerArcR)
-            val innerArcSize = Size(innerArcR * 2f, innerArcR * 2f)
-            drawArc(
-                color = secondaryAccent.copy(alpha = 0.65f),
-                startAngle = counterRotationDeg,
-                sweepAngle = 105f,
-                useCenter = false,
-                topLeft = innerArcOffset,
-                size = innerArcSize,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            // Clean inner white-halo cushion ring
+            val cushionR = maxR * 0.56f + dynamicBoost * 0.35f
+            drawCircle(
+                color = Color.White.copy(alpha = 0.85f),
+                radius = cushionR,
+                center = center
             )
 
-            // Rotating segmented HUD arc dots
-            val orbitRadius = maxR * 0.63f + dynamicBoost * 0.5f
-            val dotCount = 12
-            for (i in 0 until dotCount) {
-                val angleRad = Math.toRadians((rotationDeg + i * (360f / dotCount)).toDouble())
-                val dx = center.x + (orbitRadius * cos(angleRad)).toFloat()
-                val dy = center.y + (orbitRadius * sin(angleRad)).toFloat()
-                val dotRadius = if (i % 3 == 0) 3.dp.toPx() else 1.8.dp.toPx()
-                drawCircle(
-                    color = if (i % 2 == 0) primaryAccent.copy(alpha = 0.85f) else secondaryAccent.copy(alpha = 0.55f),
-                    radius = dotRadius,
-                    center = Offset(dx, dy)
-                )
-            }
-
-            // Inner glowing core
-            val coreRadius = maxR * 0.44f + dynamicBoost * 0.35f
+            // Crisp jewel-gradient sphere core
+            val coreRadius = maxR * 0.49f + dynamicBoost * 0.30f
             drawCircle(
-                brush = Brush.radialGradient(
+                brush = Brush.linearGradient(
                     colors = listOf(
-                        primaryAccent.copy(alpha = 0.94f),
-                        secondaryAccent.copy(alpha = 0.78f),
-                        primaryAccent.copy(alpha = 0.25f)
+                        primaryAccent,
+                        deepAccent
                     ),
-                    center = center,
-                    radius = coreRadius
+                    start = Offset(center.x - coreRadius, center.y - coreRadius),
+                    end = Offset(center.x + coreRadius, center.y + coreRadius)
                 ),
                 radius = coreRadius,
                 center = center
             )
 
-            // Specular core rim highlight
+            // Soft orbiting sparkle dot
+            val dotAngle = Math.toRadians(rotationDeg.toDouble())
+            val dotR = maxR * 0.72f + dynamicBoost * 0.6f
             drawCircle(
-                color = Color.White.copy(alpha = 0.28f),
-                radius = coreRadius * 0.96f,
-                center = center,
-                style = Stroke(width = 1.2.dp.toPx())
+                color = primaryAccent,
+                radius = 3.2.dp.toPx(),
+                center = Offset(
+                    center.x + (dotR * cos(dotAngle)).toFloat(),
+                    center.y + (dotR * sin(dotAngle)).toFloat()
+                )
+            )
+
+            // Glossy top-left sheen
+            val glintR = coreRadius * 0.74f
+            drawArc(
+                color = Color.White.copy(alpha = 0.48f),
+                startAngle = -145f,
+                sweepAngle = 64f,
+                useCenter = false,
+                topLeft = Offset(center.x - glintR, center.y - glintR),
+                size = Size(glintR * 2f, glintR * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
             )
         }
 
+        val iconSize = (orbSize * 0.28f).coerceIn(18.dp, 36.dp)
         Icon(
             imageVector = centerIcon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.size(34.dp)
+            tint = Color.White,
+            modifier = Modifier.size(iconSize)
         )
     }
 }
