@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +23,7 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Sms
@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -55,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.EventType
 import com.example.data.local.InboxEventEntity
+import com.example.service.NotificationClassifier
+import com.example.service.NotificationDirection
 import com.example.ui.JarvisUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,6 +77,8 @@ fun InboxBriefingScreen(
     onMarkAllRead: () -> Unit,
     onClearAll: () -> Unit,
     onEnableListener: () -> Unit,
+    onAnnounceNotificationsChange: (Boolean) -> Unit,
+    onSendSelfTest: (EventType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
@@ -85,6 +90,18 @@ fun InboxBriefingScreen(
             InboxFilter.CALL -> uiState.inboxEvents.filter { it.eventType == EventType.CALL }
             InboxFilter.SMS -> uiState.inboxEvents.filter { it.eventType == EventType.SMS }
             InboxFilter.MESSAGE -> uiState.inboxEvents.filter { it.eventType == EventType.MESSAGE }
+        }
+    }
+
+    val incomingCount = remember(uiState.inboxEvents) {
+        uiState.inboxEvents.count {
+            val dir = NotificationClassifier.parseDirection(it)
+            dir == NotificationDirection.INCOMING || dir == NotificationDirection.MISSED
+        }
+    }
+    val outgoingCount = remember(uiState.inboxEvents) {
+        uiState.inboxEvents.count {
+            NotificationClassifier.parseDirection(it) == NotificationDirection.OUTGOING
         }
     }
 
@@ -101,15 +118,15 @@ fun InboxBriefingScreen(
         ) {
             Column {
                 Text(
-                    text = if (isBn) "আগত কল ও মেসেজ" else "Calls & Messages",
+                    text = if (isBn) "আগত ও প্রেরিত কল / SMS" else "Calls & Messages",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     text = if (isBn) {
-                        "অপঠিত ${uiState.unreadCount}টি · জার্ভিস আগে জিজ্ঞেস করে পড়ে শোনাবে"
+                        "আসল ${incomingCount}টি · গেল ${outgoingCount}টি · অপঠিত ${uiState.unreadCount}টি"
                     } else {
-                        "${uiState.unreadCount} unread · Jarvis asks before reading"
+                        "$incomingCount incoming · $outgoingCount outgoing · ${uiState.unreadCount} unread"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -163,11 +180,11 @@ fun InboxBriefingScreen(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isBn) "Notification Access বন্ধ আছে" else "Notification Access Disabled",
+                            text = if (isBn) "নোটিফিকেশন মোড বন্ধ আছে" else "Notification Mode Disabled",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = if (isBn) "কল ও SMS ধরতে এটি চালু করুন।" else "Enable it so Jarvis can capture calls & SMS.",
+                            text = if (isBn) "ফোন ও SMS আসল নাকি গেল তা ধরতে এটি চালু করুন।" else "Enable access so Jarvis captures incoming/outgoing calls & SMS.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -176,6 +193,77 @@ fun InboxBriefingScreen(
                         modifier = Modifier.testTag("inbox_enable_listener_button")
                     ) {
                         Text(if (isBn) "চালু করুন" else "Enable")
+                    }
+                }
+            }
+        } else {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                ),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isBn) "নোটিফিকেশন মোড চালু আছে" else "Notification Mode Active",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isBn) "কল/SMS আসলে বা গেলে জার্ভিস মুখে জানাবে" else "Jarvis announces incoming/outgoing alerts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.preferences.announceNotifications,
+                            onCheckedChange = onAnnounceNotificationsChange,
+                            modifier = Modifier.testTag("inbox_announce_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSendSelfTest(EventType.CALL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("inbox_test_call_button")
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isBn) "টেস্ট কল" else "Test Call")
+                        }
+                        OutlinedButton(
+                            onClick = { onSendSelfTest(EventType.SMS) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("inbox_test_sms_button")
+                        ) {
+                            Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isBn) "টেস্ট SMS" else "Test SMS")
+                        }
                     }
                 }
             }
@@ -240,7 +328,7 @@ fun InboxBriefingScreen(
                     )
                     Text(
                         text = if (isBn) {
-                            "Notification Access চালু থাকলে নতুন কল, SMS ও মেসেজ এখানে সংরক্ষিত হবে—এবং আপনি জিজ্ঞেস করলে জার্ভিস অনুমতি নিয়ে পড়ে শোনাবে।"
+                            "Notification Access চালু থাকলে কল আসল না গেল এবং SMS আসল না গেল সব এখানে জমা হবে।"
                         } else stringResource(R.string.inbox_empty_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -282,6 +370,25 @@ private fun InboxEventCard(
         EventType.SMS -> Icons.Rounded.Sms
         EventType.MESSAGE -> Icons.Rounded.ChatBubble
     }
+    val direction = remember(event.id, event.messageBody) {
+        NotificationClassifier.parseDirection(event)
+    }
+    val directionLabel = remember(event.id, event.messageBody, isBn) {
+        NotificationClassifier.badgeLabel(event, isBn)
+    }
+    val cleanBody = remember(event.id, event.messageBody) {
+        NotificationClassifier.stripTag(event.messageBody)
+    }
+    val (badgeContainer, badgeTextColor) = when (direction) {
+        NotificationDirection.INCOMING ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        NotificationDirection.OUTGOING ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        NotificationDirection.MISSED ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        NotificationDirection.ENDED ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -311,13 +418,13 @@ private fun InboxEventCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = badgeContainer,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(
                         imageVector = typeIcon,
                         contentDescription = event.type,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = badgeTextColor,
                         modifier = Modifier
                             .padding(8.dp)
                             .size(20.dp)
@@ -334,6 +441,18 @@ private fun InboxEventCard(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Surface(
+                            color = badgeContainer,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = directionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeTextColor,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
                         if (!event.isRead) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primary,
@@ -365,7 +484,7 @@ private fun InboxEventCard(
             }
 
             Text(
-                text = event.messageBody,
+                text = cleanBody,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )

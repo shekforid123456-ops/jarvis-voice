@@ -115,4 +115,61 @@ class DocumentExportHelperTest {
         assertTrue(extracted.contains("01-12-2026 | ইন্টারনেট বিল | 1200"))
         assertTrue(extracted.contains("02-12-2026 | কাগজ ও প্রিন্ট | 550"))
     }
+
+    @Test
+    fun buildDocxBytes_appliesDesignBackgroundBordersCustomFontItalicAndNativeTable() {
+        val design = com.example.actions.DocxDesignOptions.forDocumentTheme(
+            theme = "CERTIFICATE",
+            bgHex = "FCF7EA",
+            accentHex = "1E3A8A",
+            fontFamily = "Georgia",
+            bodyItalic = true
+        )
+        val styledBody = """
+            [BANNER] BOARD OF INTERMEDIATE AND SECONDARY EDUCATION, MYMENSINGH
+            [SPLIT] Serial No. MBH 001234.5 || Registration No. 101485708
+            [CENTER] Junior School Certificate Examination 2011
+            ---
+            This is to certify that Md. Shekhforid bearing Roll Melandah-03 passed with GPA 3.00.
+            [ITALIC] Date of Publication of Result: December 28, 2011
+            [RIGHT] Controller of Examinations
+            Subject | Marks | Grade
+            Bengali | 85 | A+
+        """.trimIndent()
+
+        val docxBytes = DocumentExportHelper.buildDocxBytes(
+            title = "Junior School Certificate",
+            bodyText = styledBody,
+            designOptions = design
+        )
+
+        val entries = mutableMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(docxBytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zip.readBytes()
+                entry = zip.nextEntry
+            }
+        }
+
+        assertTrue(entries.containsKey("word/settings.xml"))
+        val settingsXml = entries.getValue("word/settings.xml").toString(Charsets.UTF_8)
+        assertTrue(settingsXml.contains("w:displayBackgroundShape"))
+
+        val stylesXml = entries.getValue("word/styles.xml").toString(Charsets.UTF_8)
+        assertTrue(stylesXml.contains("Georgia"))
+
+        val docXml = entries.getValue("word/document.xml").toString(Charsets.UTF_8)
+        assertTrue(docXml.contains("""<w:background w:color="FCF7EA"/>"""))
+        assertTrue(docXml.contains("w:pgBorders"))
+        assertTrue(docXml.contains("""w:val="double""""))
+        assertTrue(docXml.contains("""w:ascii="Georgia""""))
+        assertTrue(docXml.contains("<w:i/>"))
+        assertTrue(docXml.contains("BOARD OF INTERMEDIATE AND SECONDARY EDUCATION"))
+        assertTrue(docXml.contains("Serial No. MBH 001234.5"))
+        assertTrue(docXml.contains("Registration No. 101485708"))
+        assertTrue(docXml.contains("<w:tbl>"))
+        assertTrue(docXml.contains("Bengali"))
+        assertTrue(docXml.contains("A+"))
+    }
 }

@@ -8,6 +8,8 @@ import android.util.Log
 import com.example.actions.AttachedDocumentPayload
 import com.example.actions.DeviceActionType
 import com.example.actions.DocumentExportFormat
+import com.example.actions.DocumentExportHelper
+import com.example.actions.DocxDesignOptions
 import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.InboxEventEntity
 import com.example.data.local.MemoryCategory
@@ -78,6 +80,13 @@ data class ConversationTurn(
     val isUser: Boolean,
     val text: String,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ConvertedDocumentResult(
+    val title: String,
+    val bodyText: String,
+    val tableRows: List<List<String>>,
+    val designOptions: DocxDesignOptions = DocxDesignOptions()
 )
 
 class JarvisAiService(private val context: Context) {
@@ -173,15 +182,31 @@ class JarvisAiService(private val context: Context) {
     private val convertedDocumentSchema = Schema.obj(
         properties = mapOf(
             "documentTitle" to Schema.string(description = "Clear, concise document title."),
+            "documentTheme" to Schema.enumeration(
+                values = listOf("CERTIFICATE", "OFFICIAL_LETTER", "INVOICE_TABLE", "FORM", "GENERAL"),
+                description = "Visual layout theme matching the original document."
+            ),
+            "pageBgColorHex" to Schema.string(
+                description = "Light 6-hex RGB paper/background tint matching the source image or PDF (e.g. 'FCF7EA' parchment cream, 'EFF6FF' soft blue, 'F0FDF4' light mint, 'FAF8F3' warm ivory)."
+            ),
+            "accentColorHex" to Schema.string(
+                description = "Rich 6-hex RGB primary ink/border/header color from the source (e.g. '1E3A8A' royal blue, '0F766E' emerald teal, '7C2D12' maroon, '1E293B' slate)."
+            ),
+            "fontFamily" to Schema.string(
+                description = "Exact matching font family used on the original paper/PDF: 'Georgia', 'Times New Roman', 'Palatino Linotype', 'Arial', 'Calibri', 'Courier New', or 'Noto Sans Bengali'."
+            ),
+            "bodyItalic" to Schema.boolean(
+                description = "True if the body text on the original paper/certificate is slanted or italicized, else false."
+            ),
             "bodyText" to Schema.string(
-                description = "Complete, clean, faithfully transcribed & formatted plain-text document content (preserving all numbers, names, headings, and tables cleanly; zero markdown symbols)."
+                description = "Complete WORD-BY-WORD verbatim document content reproducing layout tokens ([BANNER], [CENTER], [SPLIT], [RIGHT], [ITALIC], ##, ---, pipe tables) with zero omission or conversational chatter."
             ),
             "rows" to Schema.array(
                 items = Schema.array(items = Schema.string()),
                 description = "Structured 2D table rows if target is EXCEL or document contains tabular data; first row is column headers."
             )
         ),
-        optionalProperties = listOf("rows")
+        optionalProperties = listOf("documentTheme", "pageBgColorHex", "accentColorHex", "fontFamily", "bodyItalic", "rows")
     )
 
     private val systemPrompt = content {
@@ -222,11 +247,13 @@ class JarvisAiService(private val context: Context) {
                - Gallery / Photos style or keyword search ("গ্যালারি খুঁজে ... ছবি বের করে দাও"): SEARCH_GALLERY_PHOTOS with actionParam = "<search query>".
                - Search inside another app ("Play Store/Spotify/Maps/Chrome/... ওপেন করে ... খুঁজো"): SEARCH_IN_APP with actionParam = "<appName>|<query>" (YOUTUBE_SEARCH for YouTube, WEB_SEARCH for Google web search, OPEN_NAVIGATION for Maps).
                - Replying to an incoming message in INBOX ("উনাকে উত্তর দাও...", "তুমি নিজে থেকে এই কথার উত্তর দিয়ে দাও", "রহিমের মেসেজের উত্তর পাঠাও..."): use REPLY_TO_NOTIFICATION with actionParam = "<appLabelOrEmpty>|<senderName>|<yourCraftedOrUserReplyBody>". If the user asks Jarvis to reply on its own ("নিজে থেকে উত্তর দিয়ে দাও"), read the incoming INBOX message context and compose a warm, smart, natural Bengali/English reply yourself as <replyBody>.
-               - Sending on WhatsApp / Messenger / imo ("whatsapp / messenger / imo তে অমুককে ... পাঠিয়ে দাও"):
-                 * WhatsApp -> SEND_WHATSAPP_MESSAGE ("<recipientOrEmpty>|<messageBody>")
-                 * Messenger -> SEND_MESSENGER_MESSAGE ("<recipientOrEmpty>|<messageBody>")
-                 * imo -> SEND_IMO_MESSAGE ("<recipientOrEmpty>|<messageBody>")
-                 (Note: when an active incoming notification exists from that recipient, these actions automatically send in the background via Android notification reply; otherwise they open the app pre-filled.)
+               - Sending SMS / WhatsApp / Messenger / imo ("অনুকে এসএমএসটা পাঠিয়ে দাও", "রহিমকে মেসেজটা পাঠিয়ে দাও", "whatsapp / messenger / imo তে ... পাঠিয়ে দাও"):
+                 * CRITICAL FULL MESSAGE RESOLUTION: If the user says "মেসেজটা / এই কথাটা / পুরো এসএমএসটা / লেখাটা পাঠিয়ে দাও" without repeating the full text, find the COMPLETE VERBATIM message text from INBOX or RECENT_CHAT_3DAYS and put that exact complete message as <completeFullMessageBody> (NEVER put placeholder words like "মেসেজটা" or leave it empty).
+                 * Plain SMS -> COMPOSE_SMS ("<recipientNameOrPhone>|<completeFullMessageBody>")
+                 * WhatsApp -> SEND_WHATSAPP_MESSAGE ("<recipientOrEmpty>|<completeFullMessageBody>")
+                 * Messenger -> SEND_MESSENGER_MESSAGE ("<recipientOrEmpty>|<completeFullMessageBody>")
+                 * imo -> SEND_IMO_MESSAGE ("<recipientOrEmpty>|<completeFullMessageBody>")
+                 (Note: when an active notification matches that recipient—including Bengali/English name spelling variants like অনু / Anu—these actions automatically send directly in the background via Android notification reply; otherwise Jarvis resolves the contact/number and opens the app with the full message pre-filled.)
                - Execute immediately (intentType = "EXECUTE_ACTION") for status, volume, camera, flashlight, alarm, timer, settings, share, app opening/searching, AND whenever the user explicitly commands to send/reply right now ("পাঠিয়ে দাও", "উত্তর দাও", "সেন্ড করো", "বলে দাও"). Use PROPOSE_ACTION only when the user hasn't clearly confirmed sending yet and askBeforeActing = true.
             5. EXACT GREETING RULE (CRITICAL):
                - When the user calls your name ("জার্ভিস", "জারভিস", "যার বিষ", "Jarvis", "Hey Jarvis", "হ্যালো") WITHOUT saying "আসসালামু আলাইকুম" first, NEVER say "ওয়ালাইকুম আসসালাম"! Reply EXACTLY: "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?" (or "Assalamu Alaikum Boss, how can I help you?" for en-US) with expectsFollowUp = true.
@@ -302,24 +329,36 @@ class JarvisAiService(private val context: Context) {
 
     private val documentConverterModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-2.5-flash",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = convertedDocumentSchema
                 temperature = 0.1f
-                maxOutputTokens = 4096
+                maxOutputTokens = 8192
             }
         )
     }
 
-    private val documentConverterFallbackModel by lazy {
+    private val documentConverterSecondaryModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = convertedDocumentSchema
                 temperature = 0.1f
-                maxOutputTokens = 3072
+                maxOutputTokens = 8192
+            }
+        )
+    }
+
+    private val documentConverterFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = convertedDocumentSchema
+                temperature = 0.1f
+                maxOutputTokens = 8192
             }
         )
     }
@@ -598,15 +637,15 @@ class JarvisAiService(private val context: Context) {
         payload: AttachedDocumentPayload,
         targetFormat: DocumentExportFormat,
         preferredLanguage: String
-    ): Triple<String, String, List<List<String>>> = withContext(Dispatchers.IO) {
+    ): ConvertedDocumentResult = withContext(Dispatchers.IO) {
         val defaultTitle = payload.fileName.substringBeforeLast('.').ifBlank { "Jarvis Document" }
         if (payload is AttachedDocumentPayload.ExtractedText && targetFormat == DocumentExportFormat.WORD && !isNetworkAvailable()) {
-            return@withContext Triple(defaultTitle, payload.text, emptyList())
+            return@withContext ConvertedDocumentResult(defaultTitle, payload.text, emptyList())
         }
         ensureOnline(preferredLanguage)
 
         val formatGoal = when (targetFormat) {
-            DocumentExportFormat.WORD -> "a clean, well-structured Microsoft Word (.docx) document"
+            DocumentExportFormat.WORD -> "a 100% complete WORD-BY-WORD editable Microsoft Word (.docx) document WITH full visual design, page background color, border frame, and original layout"
             DocumentExportFormat.EXCEL -> "a clean structured Microsoft Excel (.xlsx) spreadsheet with proper header row and aligned data rows"
             DocumentExportFormat.PDF -> "a clean, well-structured PDF document"
         }
@@ -614,39 +653,92 @@ class JarvisAiService(private val context: Context) {
             "\nSource file content (${payload.fileName}, ${payload.mimeType}):\n${payload.text}"
         } else ""
 
-        val input = content {
-            when (payload) {
-                is AttachedDocumentPayload.Image -> image(payload.bitmap)
-                is AttachedDocumentPayload.Pdf -> inlineData(payload.bytes, "application/pdf")
+        val instructionPrompt = """
+            Convert the attached image/photo/PDF/file ('${payload.fileName}') into $formatGoal, WORD BY WORD ("ওয়ার্ড বাই ওয়ার্ড / হুবুহু").
+            CRITICAL WORD-BY-WORD & DESIGN RULES:
+            1. ZERO OMISSION (WORD-BY-WORD): Transcribe EVERY SINGLE WORD, board/institute/company header, subtitle, serial number, registration number, session, roll, student/person name, father/mother name, school/organization, GPA/marks, date, seal text, footer, and signature title verbatim! NEVER summarize, paraphrase, skip lines, or add conversational commentary (NO "ঠিক আছে বস", NO review notes).
+            2. KEEP ORIGINAL SCRIPT & SPELLING: Preserve exact English/Bengali wording, capitalization, numbers, and punctuation as printed on the document.
+            3. REPRODUCE VISUAL DESIGN, BACKGROUND & LAYOUT IN `bodyText`:
+               - Put `[BANNER] <main board/institution/organization title>` on line 1 for prominent official headers.
+               - Use `[SPLIT] Left text || Right text` when two fields sit side-by-side left & right (e.g. `[SPLIT] Serial No. MBH 001234.5 || Registration No. 101485708`, or bottom `[SPLIT] Date of Publication: ... || Controller of Examinations`).
+               - Use `[CENTER] <text>` for centered titles/exam names/subtitles (e.g. `[CENTER] Junior School Certificate Examination 2011`).
+               - Use `[RIGHT] <text>` for right-aligned signatures, stamps, or dates.
+               - Use `[ITALIC] <text>` for individual slanted/italic lines if only certain paragraphs are italicized.
+               - Use `## <heading>` for section titles, `---` for horizontal rule dividers, and pipe tables `Col1 | Col2 | Col3` for any tables/marksheets/invoices (also fill `rows` 2D array with header row first).
+               - Do NOT use markdown `*`, `**`, or backticks.
+            4. VISUAL THEME, FONT MATCHING & COLORS:
+               - Set `documentTheme` (`CERTIFICATE`, `OFFICIAL_LETTER`, `INVOICE_TABLE`, `FORM`, or `GENERAL`).
+               - Match the original document's typography: set `fontFamily` (`Georgia`, `Times New Roman`, `Palatino Linotype`, `Arial`, `Calibri`, `Courier New`, or `Noto Sans Bengali`) to the closest printed font on the paper/PDF, and set `bodyItalic = true` if the body sentences are printed in italic/slanted script (such as JSC certificates or formal citations), otherwise `false`.
+               - Set `pageBgColorHex` as a 6-char hex matching the paper/card background color of the original image/PDF (e.g., `FCF7EA` cream parchment, `EFF6FF` soft sky, `F0FDF4` soft mint, `FAF8F3` ivory).
+               - Set `accentColorHex` as a 6-char hex matching the main border/seal/ink color (e.g., `1E3A8A` navy blue, `0F766E` emerald, `7C2D12` maroon, `1E293B` charcoal).$extraText
+        """.trimIndent()
+
+        fun buildContentFor(p: AttachedDocumentPayload): Content = content {
+            when (p) {
+                is AttachedDocumentPayload.Image -> image(p.bitmap)
+                is AttachedDocumentPayload.Pdf -> inlineData(p.bytes, "application/pdf")
                 is AttachedDocumentPayload.ExtractedText -> Unit
             }
-            text(
-                """
-                Convert the attached government, official, or personal file/PDF/photo ('${payload.fileName}') into $formatGoal verbatim ("হুবুহু").
-                Strict fidelity requirements:
-                - Preserve EVERY original line, heading, name, father/mother/spouse name, designation, address, reference/serial/ID number, date, table column, figure, and total verbatim without omitting, paraphrasing, or summarizing.
-                - Keep the exact original language (Bengali, English, or bilingual) and line/table structure.
-                - Do NOT use markdown symbols (*, #, `).
-                - Put a concise accurate title in documentTitle.
-                - Put the complete, faithfully preserved formatted document body in bodyText (for Excel, also include clean pipe-separated lines).
-                - If target is EXCEL (or if there is tabular data / key-value fields), populate rows as a 2D array with exact column headers in rows[0].$extraText
-                """.trimIndent()
+            text(instructionPrompt)
+        }
+
+        suspend fun runConverterCascade(input: Content): String {
+            val attempts = listOf(
+                documentConverterModel to 38_000L,
+                documentConverterSecondaryModel to 30_000L,
+                documentConverterFallbackModel to 32_000L
             )
+            var lastError: Throwable? = null
+            for ((idx, pair) in attempts.withIndex()) {
+                val (model, timeoutMs) = pair
+                try {
+                    return collectStreamWithTimeout(model, input, timeoutMs = timeoutMs)
+                } catch (e: CancellationException) {
+                    if (e is TimeoutCancellationException) {
+                        lastError = e
+                        Log.w(TAG, "Document converter attempt #${idx + 1} timed out", e)
+                        continue
+                    } else {
+                        throw e
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    if (isAppCheckException(e)) throw e
+                    Log.w(TAG, "Document converter attempt #${idx + 1} failed: ${e.message}")
+                    if (!isQuotaOrTransientError(e) && idx >= 1) {
+                        break
+                    }
+                }
+            }
+            throw (lastError ?: IllegalStateException("Document conversion failed."))
         }
 
         val raw = try {
-            collectStreamWithTimeout(documentConverterModel, input, timeoutMs = 42_000L)
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                collectStreamWithTimeout(documentConverterFallbackModel, input, timeoutMs = 24_000L)
-            } else {
-                throw e
+            runConverterCascade(buildContentFor(payload))
+        } catch (primaryErr: Exception) {
+            if (primaryErr is CancellationException && primaryErr !is TimeoutCancellationException) {
+                throw primaryErr
             }
-        } catch (e: Exception) {
-            if (isQuotaOrTransientError(e)) {
-                collectStreamWithTimeout(documentConverterFallbackModel, input, timeoutMs = 24_000L)
+            if (isAppCheckException(primaryErr)) throw primaryErr
+
+            if (payload is AttachedDocumentPayload.Pdf) {
+                Log.w(TAG, "Raw PDF conversion failed, rendering PDF pages to bitmaps fallback", primaryErr)
+                val pageBitmaps = DocumentExportHelper.renderPdfBytesToBitmaps(context, payload.bytes, maxPages = 6)
+                if (pageBitmaps.isNotEmpty()) {
+                    try {
+                        val pageInput = content {
+                            pageBitmaps.forEach { bmp -> image(bmp) }
+                            text(instructionPrompt)
+                        }
+                        runConverterCascade(pageInput)
+                    } finally {
+                        pageBitmaps.forEach { runCatching { it.recycle() } }
+                    }
+                } else {
+                    throw primaryErr
+                }
             } else {
-                throw e
+                throw primaryErr
             }
         }
 
@@ -655,6 +747,13 @@ class JarvisAiService(private val context: Context) {
         val body = cleanMarkdownForSpeech(json.optCleanString("bodyText")).ifBlank {
             if (payload is AttachedDocumentPayload.ExtractedText) payload.text else title
         }
+        val design = DocxDesignOptions.forDocumentTheme(
+            theme = json.optCleanString("documentTheme"),
+            bgHex = json.optCleanString("pageBgColorHex"),
+            accentHex = json.optCleanString("accentColorHex"),
+            fontFamily = json.optCleanString("fontFamily"),
+            bodyItalic = json.optBoolean("bodyItalic", false)
+        )
         val arr = json.optJSONArray("rows")
         val rows = mutableListOf<List<String>>()
         if (arr != null) {
@@ -664,7 +763,12 @@ class JarvisAiService(private val context: Context) {
                 if (row.any { it.isNotEmpty() }) rows.add(row)
             }
         }
-        Triple(title, body, rows)
+        ConvertedDocumentResult(
+            title = title,
+            bodyText = body,
+            tableRows = rows,
+            designOptions = design
+        )
     }
 
     suspend fun researchVerifiedAnswer(
@@ -731,7 +835,7 @@ class JarvisAiService(private val context: Context) {
                         """.trimIndent()
                     )
                 }
-                val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 9_000L)
+                val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 4_800L)
                 val json = JSONObject(raw)
                 val isWake = json.optBoolean("isWakeWord", false)
                 val cmd = json.optCleanString("commandAfterWakeWord").ifBlank { null }
@@ -787,7 +891,7 @@ class JarvisAiService(private val context: Context) {
                 val status = if (ev.isRead) "READ" else "UNREAD"
                 val time = timeFmt.format(Date(ev.timestamp))
                 val canAutoReply = NotificationReplyStore.hasActiveReplyTarget(ev.appLabel, ev.senderName)
-                "ID=${ev.id} | $status | AutoReply=${if (canAutoReply) "YES" else "NO"} | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(140)}"
+                "ID=${ev.id} | $status | AutoReply=${if (canAutoReply) "YES" else "NO"} | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(500)}"
             }
         }
 
@@ -808,7 +912,7 @@ class JarvisAiService(private val context: Context) {
         } else {
             recentHistory.takeLast(8).joinToString("\n") { turn ->
                 val t = timeFmt.format(Date(turn.timestamp))
-                val snippet = turn.text.take(160)
+                val snippet = turn.text.take(600)
                 if (turn.isUser) "[$t] U: $snippet" else "[$t] J: $snippet"
             }
         }
@@ -887,6 +991,16 @@ class JarvisAiService(private val context: Context) {
         }
     }
 
+    private fun isAppCheckException(error: Throwable): Boolean {
+        val msg = generateSequence(error) { it.cause }
+            .mapNotNull { "${it::class.java.simpleName} ${it.message.orEmpty()}" }
+            .joinToString(" ")
+            .lowercase(Locale.US)
+        return msg.contains("app check") ||
+            msg.contains("appcheck") ||
+            msg.contains("attestation")
+    }
+
     private fun isQuotaOrTransientError(error: Throwable): Boolean {
         val msg = generateSequence(error) { it.cause }
             .mapNotNull { "${it::class.java.simpleName} ${it.message.orEmpty()}" }
@@ -896,11 +1010,23 @@ class JarvisAiService(private val context: Context) {
             msg.contains("rate-limit") ||
             msg.contains("rate limit") ||
             msg.contains("429") ||
+            msg.contains("500") ||
+            msg.contains("502") ||
+            msg.contains("503") ||
+            msg.contains("504") ||
             msg.contains("resource_exhausted") ||
             msg.contains("resource exhausted") ||
             msg.contains("exceeded") ||
             msg.contains("overloaded") ||
-            msg.contains("unavailable")
+            msg.contains("unavailable") ||
+            msg.contains("high demand") ||
+            msg.contains("spikes in demand") ||
+            msg.contains("spike") ||
+            msg.contains("try again later") ||
+            msg.contains("temporarily") ||
+            msg.contains("busy") ||
+            msg.contains("timeout") ||
+            msg.contains("timed out")
     }
 
     private suspend fun collectStreamWithTimeout(

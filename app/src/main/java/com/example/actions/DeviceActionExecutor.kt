@@ -554,11 +554,13 @@ class DeviceActionExecutor(private val context: Context) {
 
     private fun dialPhone(target: String, isBengali: Boolean): ActionExecutionResult {
         val cleanedDigits = target.filter { it.isDigit() || it == '+' }
-        val resolvedNumber = if (cleanedDigits.length >= 3) {
-            cleanedDigits
+        val contactMatch = if (cleanedDigits.length >= 3) {
+            cleanedDigits to target.trim()
         } else {
-            lookupContactNumber(target.trim())
+            lookupContactWithName(target.trim())
         }
+        val resolvedNumber = contactMatch?.first
+        val resolvedLabel = contactMatch?.second?.ifBlank { target.trim() } ?: target.trim()
 
         val uri = if (!resolvedNumber.isNullOrBlank()) {
             Uri.parse("tel:$resolvedNumber")
@@ -572,7 +574,7 @@ class DeviceActionExecutor(private val context: Context) {
         return runCatching {
             context.startActivity(intent)
             val msg = if (!resolvedNumber.isNullOrBlank()) {
-                if (isBengali) "$target নম্বরে কল করার জন্য ডায়ালার খোলা হয়েছে।" else "Opened dialer for $target."
+                if (isBengali) "$resolvedLabel নম্বরে কল করার জন্য ডায়ালার খোলা হয়েছে।" else "Opened dialer for $resolvedLabel."
             } else {
                 if (isBengali) "ফোন ডায়ালার খোলা হয়েছে (নম্বর বাছাই করুন)।" else "Opened phone dialer."
             }
@@ -586,7 +588,12 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     private fun lookupContactNumber(nameQuery: String): String? {
-        if (nameQuery.isBlank()) return null
+        return lookupContactWithName(nameQuery)?.first
+    }
+
+    private fun lookupContactWithName(nameQuery: String): Pair<String, String>? {
+        val cleanQuery = NotificationReplyStore.cleanRecipientQuery(nameQuery)
+        if (cleanQuery.isBlank()) return null
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_CONTACTS
@@ -594,18 +601,41 @@ class DeviceActionExecutor(private val context: Context) {
         if (!granted) return null
 
         return runCatching {
+            var exactMatch: Pair<String, String>? = null
+            var substringMatch: Pair<String, String>? = null
+            var phoneticMatch: Pair<String, String>? = null
+
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 ),
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$nameQuery%"),
-                null
+                null,
+                null,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(1) else null
+                while (cursor.moveToNext()) {
+                    val displayName = cursor.getString(0)?.trim().orEmpty()
+                    val number = cursor.getString(1)?.trim().orEmpty()
+                    if (displayName.isBlank() || number.isBlank()) continue
+
+                    val cleanDisplay = NotificationReplyStore.cleanRecipientQuery(displayName)
+                    if (cleanDisplay == cleanQuery) {
+                        exactMatch = number to displayName
+                        break
+                    }
+                    if (substringMatch == null &&
+                        (cleanDisplay.contains(cleanQuery) || cleanQuery.contains(cleanDisplay))
+                    ) {
+                        substringMatch = number to displayName
+                    }
+                    if (phoneticMatch == null && NotificationReplyStore.phoneticNameMatches(displayName, nameQuery)) {
+                        phoneticMatch = number to displayName
+                    }
+                }
             }
+            exactMatch ?: substringMatch ?: phoneticMatch
         }.getOrNull()
     }
 
@@ -615,33 +645,79 @@ class DeviceActionExecutor(private val context: Context) {
         val body = parts.getOrNull(1)?.trim().orEmpty()
 
         if (body.isNotBlank() && rawRecipient.isNotBlank()) {
-            val autoReply = NotificationReplyStore.sendAutoReply(
+            val smsAutoReply = NotificationReplyStore.sendAutoReply(
                 context = context,
                 platformHint = "sms",
                 recipientQuery = rawRecipient,
                 replyText = body
             )
-            if (autoReply.sentAutomatically) {
+            if (smsAutoReply.sentAutomatically) {
                 return ActionExecutionResult(
                     true,
-                    if (isBengali) "${autoReply.matchedSender}-কে SMS উত্তর সরাসরি পাঠানো হয়েছে।"
-                    else "Automatically sent SMS reply to ${autoReply.matchedSender}."
+                    if (isBengali) "${smsAutoReply.matchedSender}-কে সম্পূর্ণ SMS নিজে থেকেই পাঠানো হয়েছে।"
+                    else "Automatically sent your full SMS to ${smsAutoReply.matchedSender}."
                 )
             }
         }
 
         val digits = rawRecipient.filter { it.isDigit() || it == '+' }
-        val resolved = if (digits.length >= 3) digits else lookupContactNumber(rawRecipient).orEmpty()
+        val contactMatch = if (digits.length >= 3) {
+            digits to rawRecipient
+        } else {
+            lookupContactWithName(rawRecipient)
+        }
+        val resolvedNumber = contactMatch?.first.orEmpty()
+        val resolvedLabel = contactMatch?.second?.takeIf { it.isNotBlank() } ?: rawRecipient
 
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$resolved")).apply {
-            if (body.isNotEmpty()) putExtra("sms_body", body)
+        // If no phone contact matched (or no carrier SMS notification was active) and an active
+        // messaging notification exists for this exact recipient (e.g. Anu on Messenger/WhatsApp/RCS),
+        // send directly via notification reply so Jarvis completes the send seamlessly.
+        if (resolvedNumber.isBlank() && body.isNotBlank() && rawRecipient.isNotBlank()) {
+            val anyChannelReply = NotificationReplyStore.sendAutoReply(
+                context = context,
+                platformHint = "",
+                recipientQuery = rawRecipient,
+                replyText = body
+            )
+            if (anyChannelReply.sentAutomatically) {
+                return ActionExecutionResult(
+                    true,
+                    if (isBengali) {
+                        "${anyChannelReply.matchedAppLabel}-এ ${anyChannelReply.matchedSender}-কে সম্পূর্ণ মেসেজটি নিজে থেকেই পাঠানো হয়েছে।"
+                    } else {
+                        "Sent your full message automatically to ${anyChannelReply.matchedSender} on ${anyChannelReply.matchedAppLabel}."
+                    }
+                )
+            }
+        }
+
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$resolvedNumber")).apply {
+            if (body.isNotEmpty()) {
+                putExtra("sms_body", body)
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
             context.startActivity(intent)
             ActionExecutionResult(
                 true,
-                if (isBengali) "SMS লেখার স্ক্রিন খোলা হয়েছে—পাঠাতে Send চাপুন।" else "Opened SMS composer—tap Send."
+                if (isBengali) {
+                    when {
+                        resolvedNumber.isNotBlank() && body.isNotBlank() ->
+                            "$resolvedLabel ($resolvedNumber)-এর নম্বরে সম্পূর্ণ মেসেজটি বসিয়ে SMS অ্যাপ খুলে দিয়েছি—একবার Send চাপলেই চলে যাবে।"
+                        resolvedNumber.isNotBlank() ->
+                            "$resolvedLabel ($resolvedNumber)-এর জন্য SMS স্ক্রিন খোলা হয়েছে।"
+                        else ->
+                            "কন্টাক্টে '$rawRecipient'-এর নম্বর খুঁজে পাওয়া যায়নি; তাই SMS স্ক্রিন খুলে পুরো মেসেজটি বসিয়ে দিয়েছি।"
+                    }
+                } else {
+                    if (resolvedNumber.isNotBlank()) {
+                        "Opened SMS for $resolvedLabel ($resolvedNumber) with your full message pre-filled—tap Send once."
+                    } else {
+                        "Opened SMS composer with your full message ready—select $rawRecipient and tap Send."
+                    }
+                }
             )
         }.getOrElse {
             ActionExecutionResult(

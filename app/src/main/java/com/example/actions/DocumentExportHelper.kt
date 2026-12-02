@@ -89,6 +89,135 @@ sealed class AttachedDocumentPayload {
     ) : AttachedDocumentPayload()
 }
 
+data class DocxDesignOptions(
+    val pageBgHex: String = "FAF7EE",
+    val accentHex: String = "1E3A8A",
+    val bannerFillHex: String = "E8EFFB",
+    val borderStyle: String = "double",
+    val fontFamily: String = "Times New Roman",
+    val bodyItalic: Boolean = false
+) {
+    fun normalized(): DocxDesignOptions {
+        val bg = sanitizeLightBgHex(pageBgHex, "FAF7EE")
+        val accent = sanitizeDarkAccentHex(accentHex, "1E3A8A")
+        val banner = sanitizeLightBgHex(bannerFillHex, deriveBannerTint(accent))
+        val border = when (borderStyle.trim().lowercase(Locale.US)) {
+            "single" -> "single"
+            "none" -> "none"
+            else -> "double"
+        }
+        val cleanFont = sanitizeFontFamily(fontFamily)
+        return DocxDesignOptions(bg, accent, banner, border, cleanFont, bodyItalic)
+    }
+
+    companion object {
+        fun forDocumentTheme(
+            theme: String?,
+            bgHex: String? = null,
+            accentHex: String? = null,
+            fontFamily: String? = null,
+            bodyItalic: Boolean = false
+        ): DocxDesignOptions {
+            val normalizedTheme = theme?.trim()?.uppercase(Locale.US).orEmpty()
+            val defaultBg = when (normalizedTheme) {
+                "CERTIFICATE" -> "FCF7EA"
+                "OFFICIAL_LETTER" -> "F8FAFC"
+                "INVOICE_TABLE" -> "F8FAFC"
+                "FORM" -> "F9FAFB"
+                else -> "FAF8F3"
+            }
+            val defaultAccent = when (normalizedTheme) {
+                "CERTIFICATE" -> "1E3A8A"
+                "OFFICIAL_LETTER" -> "0F766E"
+                "INVOICE_TABLE" -> "0E7490"
+                "FORM" -> "334155"
+                else -> "1E3A8A"
+            }
+            val defaultBorder = when (normalizedTheme) {
+                "CERTIFICATE", "OFFICIAL_LETTER" -> "double"
+                else -> "single"
+            }
+            val defaultFont = when (normalizedTheme) {
+                "CERTIFICATE" -> "Georgia"
+                "OFFICIAL_LETTER" -> "Times New Roman"
+                "INVOICE_TABLE", "FORM" -> "Arial"
+                else -> "Calibri"
+            }
+            val cleanBg = sanitizeLightBgHex(bgHex, defaultBg)
+            val cleanAccent = sanitizeDarkAccentHex(accentHex, defaultAccent)
+            val resolvedFont = sanitizeFontFamily(fontFamily?.takeIf { it.isNotBlank() } ?: defaultFont)
+            return DocxDesignOptions(
+                pageBgHex = cleanBg,
+                accentHex = cleanAccent,
+                bannerFillHex = deriveBannerTint(cleanAccent),
+                borderStyle = defaultBorder,
+                fontFamily = resolvedFont,
+                bodyItalic = bodyItalic
+            )
+        }
+
+        fun sanitizeFontFamily(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return "Calibri"
+            val lower = trimmed.lowercase(Locale.US)
+            return when {
+                lower.contains("times") -> "Times New Roman"
+                lower.contains("georgia") -> "Georgia"
+                lower.contains("palatino") || lower.contains("garamond") || lower.contains("book") -> "Palatino Linotype"
+                lower.contains("serif") && !lower.contains("sans") -> "Times New Roman"
+                lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") -> "Courier New"
+                lower.contains("arial") || lower.contains("helvetica") -> "Arial"
+                lower.contains("verdana") || lower.contains("tahoma") -> "Verdana"
+                lower.contains("cambria") -> "Cambria"
+                lower.contains("noto") || lower.contains("solaiman") || lower.contains("kalpurush") || lower.contains("bengali") -> "Noto Sans Bengali"
+                trimmed.matches(Regex("^[A-Za-z0-9\\s-]{2,40}$")) -> trimmed
+                else -> "Calibri"
+            }
+        }
+
+        private fun parseHexRgb(raw: String?): Triple<Int, Int, Int>? {
+            val cleaned = raw?.trim()?.removePrefix("#")?.uppercase(Locale.US).orEmpty()
+            if (!cleaned.matches(Regex("^[0-9A-F]{6}$"))) return null
+            val r = cleaned.substring(0, 2).toInt(16)
+            val g = cleaned.substring(2, 4).toInt(16)
+            val b = cleaned.substring(4, 6).toInt(16)
+            return Triple(r, g, b)
+        }
+
+        private fun sanitizeLightBgHex(raw: String?, fallback: String): String {
+            val rgb = parseHexRgb(raw) ?: return fallback
+            val lum = (0.299 * rgb.first + 0.587 * rgb.second + 0.114 * rgb.third)
+            if (lum >= 225.0) {
+                return "%02X%02X%02X".format(rgb.first, rgb.second, rgb.third)
+            }
+            val blend = 0.88
+            val lr = (rgb.first * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(228, 253)
+            val lg = (rgb.second * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(228, 253)
+            val lb = (rgb.third * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(228, 253)
+            return "%02X%02X%02X".format(lr, lg, lb)
+        }
+
+        private fun sanitizeDarkAccentHex(raw: String?, fallback: String): String {
+            val rgb = parseHexRgb(raw) ?: return fallback
+            val lum = (0.299 * rgb.first + 0.587 * rgb.second + 0.114 * rgb.third)
+            return if (lum <= 155.0) {
+                "%02X%02X%02X".format(rgb.first, rgb.second, rgb.third)
+            } else {
+                fallback
+            }
+        }
+
+        private fun deriveBannerTint(accentHex: String): String {
+            val rgb = parseHexRgb(accentHex) ?: return "E8EFFB"
+            val blend = 0.86
+            val lr = (rgb.first * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(218, 248)
+            val lg = (rgb.second * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(218, 248)
+            val lb = (rgb.third * (1.0 - blend) + 255.0 * blend).toInt().coerceIn(218, 248)
+            return "%02X%02X%02X".format(lr, lg, lb)
+        }
+    }
+}
+
 object DocumentExportHelper {
 
     private const val TAG = "DocumentExportHelper"
@@ -144,7 +273,8 @@ object DocumentExportHelper {
         title: String,
         bodyText: String,
         tableRows: List<List<String>> = emptyList(),
-        imagePath: String? = null
+        imagePath: String? = null,
+        designOptions: DocxDesignOptions = DocxDesignOptions()
     ): ExportedDocumentResult {
         val cleanTitle = title.trim().ifBlank { "Jarvis Document" }
         val safeBase = sanitizeFileName(cleanTitle).ifBlank { "Jarvis_Document" }
@@ -176,7 +306,9 @@ object DocumentExportHelper {
                     bodyText = bodyText,
                     pngImageBytes = pngBytes,
                     imageWidthPx = imgW,
-                    imageHeightPx = imgH
+                    imageHeightPx = imgH,
+                    tableRows = tableRows,
+                    designOptions = designOptions
                 )
             }
             DocumentExportFormat.EXCEL -> {
@@ -328,7 +460,20 @@ object DocumentExportHelper {
             }
         }
 
-        val cleanBody = bodyText.replace("\r\n", "\n").trim()
+        val cleanBody = bodyText.replace("\r\n", "\n")
+            .lines()
+            .joinToString("\n") { line ->
+                line.trimEnd()
+                    .replace("[BANNER]", "")
+                    .replace("[CENTER]", "")
+                    .replace("[RIGHT]", "")
+                    .replace("[ITALIC]", "")
+                    .replace("[SPLIT]", "")
+                    .replace("||", "   |   ")
+                    .replace(Regex("""^\s*#{1,3}\s+"""), "")
+                    .trimStart()
+            }
+            .trim()
         if (cleanBody.isNotEmpty()) {
             val bodyLayout = StaticLayout.Builder.obtain(cleanBody, 0, cleanBody.length, bodyPaint, contentWidth)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -363,8 +508,11 @@ object DocumentExportHelper {
         bodyText: String,
         pngImageBytes: ByteArray? = null,
         imageWidthPx: Int = 520,
-        imageHeightPx: Int = 360
+        imageHeightPx: Int = 360,
+        tableRows: List<List<String>> = emptyList(),
+        designOptions: DocxDesignOptions = DocxDesignOptions()
     ): ByteArray {
+        val design = designOptions.normalized()
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zip ->
             val hasImage = pngImageBytes != null && pngImageBytes.isNotEmpty()
@@ -372,13 +520,14 @@ object DocumentExportHelper {
             val contentTypes = buildString {
                 append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
                 append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
-                append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
+                append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>""")
                 append("""<Default Extension="xml" ContentType="application/xml"/>""")
                 if (hasImage) {
                     append("""<Default Extension="png" ContentType="image/png"/>""")
                 }
-                append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
+                append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.main+xml"/>""")
                 append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
+                append("""<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>""")
                 append("""</Types>""")
             }
             writeZipEntry(zip, "[Content_Types].xml", contentTypes.toByteArray(Charsets.UTF_8))
@@ -393,6 +542,7 @@ object DocumentExportHelper {
                 append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
                 append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
                 append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
+                append("""<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>""")
                 if (hasImage) {
                     append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>""")
                 }
@@ -400,15 +550,30 @@ object DocumentExportHelper {
             }
             writeZipEntry(zip, "word/_rels/document.xml.rels", docRels.toByteArray(Charsets.UTF_8))
 
+            val settingsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                |<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                |<w:displayBackgroundShape/>
+                |<w:defaultTabStop w:val="720"/>
+                |</w:settings>""".trimMargin()
+            writeZipEntry(zip, "word/settings.xml", settingsXml.toByteArray(Charsets.UTF_8))
+
+            val escapedFont = escapeXml(design.fontFamily)
+            val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+            val bodyItalicXml = if (design.bodyItalic) "<w:i/><w:iCs/>" else ""
+
             val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 |<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
                 |<w:style w:type="paragraph" w:default="1" w:styleId="Normal">
                 |<w:name w:val="Normal"/>
-                |<w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>
+                |<w:rPr>$rFontsXml<w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="1E293B"/></w:rPr>
                 |</w:style>
                 |<w:style w:type="paragraph" w:styleId="Title">
                 |<w:name w:val="Title"/>
-                |<w:rPr><w:b/><w:sz w:val="34"/><w:szCs w:val="34"/><w:color w:val="0F172A"/></w:rPr>
+                |<w:rPr>$rFontsXml<w:b/><w:sz w:val="30"/><w:szCs w:val="30"/><w:color w:val="${design.accentHex}"/></w:rPr>
+                |</w:style>
+                |<w:style w:type="paragraph" w:styleId="Heading2">
+                |<w:name w:val="heading 2"/>
+                |<w:rPr>$rFontsXml<w:b/><w:sz w:val="25"/><w:szCs w:val="25"/><w:color w:val="${design.accentHex}"/></w:rPr>
                 |</w:style>
                 |</w:styles>""".trimMargin()
             writeZipEntry(zip, "word/styles.xml", stylesXml.toByteArray(Charsets.UTF_8))
@@ -422,7 +587,16 @@ object DocumentExportHelper {
             val emuW = minOf(maxEmuW, imageWidthPx.coerceAtLeast(1) * 9525L)
             val emuH = (emuW * ratio).toLong().coerceAtLeast(914400L)
 
-            val paragraphs = bodyText.replace("\r\n", "\n").lines()
+            val lines = bodyText.replace("\r\n", "\n").lines()
+            val firstNonBlank = lines.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            val cleanTitle = title.trim()
+            val skipRedundantTitle = firstNonBlank.startsWith("[BANNER]") ||
+                firstNonBlank.startsWith("[CENTER]") ||
+                firstNonBlank.startsWith("# ") ||
+                firstNonBlank.equals(cleanTitle, ignoreCase = true)
+
+            val pShd = """<w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/>"""
+
             val documentXml = buildString {
                 append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
                 append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" """)
@@ -430,16 +604,16 @@ object DocumentExportHelper {
                 append("""xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" """)
                 append("""xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" """)
                 append("""xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">""")
+                append("""<w:background w:color="${design.pageBgHex}"/>""")
                 append("""<w:body>""")
 
-                // Title paragraph
-                append("""<w:p><w:pPr><w:pStyle w:val="Title"/><w:spacing w:after="160"/></w:pPr>""")
-                append("""<w:r><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>""")
-                append("""<w:t xml:space="preserve">${escapeXml(title)}</w:t></w:r></w:p>""")
+                if (!skipRedundantTitle && cleanTitle.isNotBlank()) {
+                    appendDocxBannerBox(this, cleanTitle, design)
+                }
 
                 if (hasImage) {
                     append(
-                        """<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                        """<w:p><w:pPr>$pShd<w:spacing w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
                         |<wp:extent cx="$emuW" cy="$emuH"/>
                         |<wp:docPr id="1" name="Document Image"/>
                         |<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
@@ -453,21 +627,219 @@ object DocumentExportHelper {
                     )
                 }
 
-                paragraphs.forEach { line ->
-                    val trimmed = line.trimEnd()
-                    append("""<w:p><w:pPr><w:spacing w:after="100" w:line="276" w:lineRule="auto"/></w:pPr>""")
-                    if (trimmed.isNotEmpty()) {
-                        append("""<w:r><w:t xml:space="preserve">${escapeXml(trimmed)}</w:t></w:r>""")
+                var i = 0
+                var emittedInlineTable = false
+                while (i < lines.size) {
+                    val trimmed = lines[i].trim()
+                    if (trimmed.contains("|") &&
+                        !trimmed.startsWith("[SPLIT]") &&
+                        !trimmed.contains("||") &&
+                        trimmed.split("|").size >= 2
+                    ) {
+                        val tableBlock = mutableListOf<List<String>>()
+                        while (i < lines.size) {
+                            val rowLine = lines[i].trim()
+                            if (!rowLine.contains("|") || rowLine.startsWith("[SPLIT]") || rowLine.contains("||")) break
+                            val cells = rowLine.split("|")
+                                .map { it.trim() }
+                                .let { list ->
+                                    if (list.size > 2 && list.first().isEmpty() && list.last().isEmpty()) {
+                                        list.subList(1, list.lastIndex)
+                                    } else list
+                                }
+                            val isMarkdownSep = cells.all { it.matches(Regex("^[-:]+$")) }
+                            if (!isMarkdownSep && cells.any { it.isNotEmpty() }) {
+                                tableBlock.add(cells)
+                            }
+                            i++
+                        }
+                        if (tableBlock.isNotEmpty()) {
+                            appendDocxTable(this, tableBlock, design)
+                            emittedInlineTable = true
+                        }
+                        continue
                     }
-                    append("""</w:p>""")
+
+                    when {
+                        trimmed.isEmpty() -> {
+                            append("""<w:p><w:pPr>$pShd<w:spacing w:after="60"/></w:pPr></w:p>""")
+                        }
+                        trimmed.startsWith("[BANNER]") -> {
+                            val bannerText = trimmed.removePrefix("[BANNER]").trim()
+                            if (bannerText.isNotEmpty()) {
+                                appendDocxBannerBox(this, bannerText, design)
+                            }
+                        }
+                        trimmed.startsWith("[SPLIT]") -> {
+                            val splitPayload = trimmed.removePrefix("[SPLIT]").trim()
+                            val parts = splitPayload.split("||", limit = 2)
+                            val leftText = parts.getOrNull(0)?.trim().orEmpty()
+                            val rightText = parts.getOrNull(1)?.trim().orEmpty()
+                            appendDocxSplitRow(this, leftText, rightText, design)
+                        }
+                        trimmed.startsWith("[CENTER]") -> {
+                            val headerText = trimmed.removePrefix("[CENTER]").trim()
+                            append("""<w:p><w:pPr><w:jc w:val="center"/>$pShd<w:spacing w:before="60" w:after="80"/></w:pPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="26"/><w:szCs w:val="26"/><w:color w:val="${design.accentHex}"/></w:rPr>""")
+                            append("""<w:t xml:space="preserve">${escapeXml(headerText)}</w:t></w:r></w:p>""")
+                        }
+                        trimmed.startsWith("[RIGHT]") -> {
+                            val rightText = trimmed.removePrefix("[RIGHT]").trim()
+                            append("""<w:p><w:pPr><w:jc w:val="right"/>$pShd<w:spacing w:before="80" w:after="60"/></w:pPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="1E293B"/></w:rPr>""")
+                            append("""<w:t xml:space="preserve">${escapeXml(rightText)}</w:t></w:r></w:p>""")
+                        }
+                        trimmed.startsWith("[ITALIC]") -> {
+                            val italicText = trimmed.removePrefix("[ITALIC]").trim()
+                            append("""<w:p><w:pPr>$pShd<w:spacing w:after="90" w:line="280" w:lineRule="auto"/></w:pPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:i/><w:iCs/><w:color w:val="0F172A"/></w:rPr>""")
+                            append("""<w:t xml:space="preserve">${escapeXml(italicText)}</w:t></w:r></w:p>""")
+                        }
+                        trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                            val headingText = trimmed.removePrefix("## ").removePrefix("# ").trim()
+                            append("""<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="3" w:color="${design.accentHex}"/></w:pBdr>$pShd<w:spacing w:before="140" w:after="80"/></w:pPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="25"/><w:szCs w:val="25"/><w:color w:val="${design.accentHex}"/></w:rPr>""")
+                            append("""<w:t xml:space="preserve">${escapeXml(headingText)}</w:t></w:r></w:p>""")
+                        }
+                        trimmed == "---" || trimmed == "===" -> {
+                            append("""<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="${design.accentHex}"/></w:pBdr>$pShd<w:spacing w:after="100"/></w:pPr></w:p>""")
+                        }
+                        else -> {
+                            append("""<w:p><w:pPr>$pShd<w:spacing w:after="90" w:line="280" w:lineRule="auto"/></w:pPr>""")
+                            val colonIdx = trimmed.indexOf(':')
+                            val hasBoldLabel = colonIdx in 2..38 &&
+                                !trimmed.startsWith("http", ignoreCase = true) &&
+                                colonIdx < trimmed.lastIndex
+                            if (hasBoldLabel) {
+                                val labelPart = trimmed.substring(0, colonIdx + 1)
+                                val valuePart = trimmed.substring(colonIdx + 1)
+                                append("""<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/></w:rPr><w:t xml:space="preserve">${escapeXml(labelPart)}</w:t></w:r>""")
+                                append("""<w:r><w:rPr>$rFontsXml$bodyItalicXml<w:color w:val="0F172A"/></w:rPr><w:t xml:space="preserve">${escapeXml(valuePart)}</w:t></w:r>""")
+                            } else {
+                                append("""<w:r><w:rPr>$rFontsXml$bodyItalicXml<w:color w:val="0F172A"/></w:rPr><w:t xml:space="preserve">${escapeXml(trimmed)}</w:t></w:r>""")
+                            }
+                            append("""</w:p>""")
+                        }
+                    }
+                    i++
                 }
 
-                append("""<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>""")
+                if (!emittedInlineTable && tableRows.size >= 2) {
+                    append("""<w:p><w:pPr>$pShd<w:spacing w:before="120" w:after="60"/></w:pPr></w:p>""")
+                    appendDocxTable(this, tableRows, design)
+                }
+
+                val pageBorderXml = if (design.borderStyle != "none") {
+                    val bVal = if (design.borderStyle == "double") "double" else "single"
+                    val bSz = if (design.borderStyle == "double") "12" else "10"
+                    """<w:pgBorders w:offsetFrom="page">
+                    |<w:top w:val="$bVal" w:sz="$bSz" w:space="18" w:color="${design.accentHex}"/>
+                    |<w:left w:val="$bVal" w:sz="$bSz" w:space="18" w:color="${design.accentHex}"/>
+                    |<w:bottom w:val="$bVal" w:sz="$bSz" w:space="18" w:color="${design.accentHex}"/>
+                    |<w:right w:val="$bVal" w:sz="$bSz" w:space="18" w:color="${design.accentHex}"/>
+                    |</w:pgBorders>""".trimMargin().replace("\n", "")
+                } else ""
+
+                append("""<w:sectPr>$pageBorderXml<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>""")
                 append("""</w:body></w:document>""")
             }
             writeZipEntry(zip, "word/document.xml", documentXml.toByteArray(Charsets.UTF_8))
         }
         return baos.toByteArray()
+    }
+
+    private fun appendDocxBannerBox(
+        sb: StringBuilder,
+        text: String,
+        design: DocxDesignOptions
+    ) {
+        val escapedFont = escapeXml(design.fontFamily)
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        sb.append(
+            """<w:tbl><w:tblPr>
+            |<w:tblW w:w="9740" w:type="dxa"/>
+            |<w:tblBorders>
+            |<w:top w:val="single" w:sz="16" w:space="0" w:color="${design.accentHex}"/>
+            |<w:bottom w:val="single" w:sz="12" w:space="0" w:color="${design.accentHex}"/>
+            |<w:left w:val="single" w:sz="6" w:space="0" w:color="${design.accentHex}"/>
+            |<w:right w:val="single" w:sz="6" w:space="0" w:color="${design.accentHex}"/>
+            |</w:tblBorders></w:tblPr>
+            |<w:tr><w:tc><w:tcPr><w:tcW w:w="9740" w:type="dxa"/>
+            |<w:shd w:val="clear" w:color="auto" w:fill="${design.bannerFillHex}"/>
+            |<w:tcMar><w:top w:w="130" w:type="dxa"/><w:bottom w:w="130" w:type="dxa"/><w:left w:w="180" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>
+            |</w:tcPr>
+            |<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="20" w:after="20"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="28"/><w:szCs w:val="28"/><w:color w:val="${design.accentHex}"/></w:rPr>
+            |<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>
+            |</w:tc></w:tr></w:tbl>
+            |<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/><w:spacing w:after="80"/></w:pPr></w:p>""".trimMargin().replace("\n", "")
+        )
+    }
+
+    private fun appendDocxSplitRow(
+        sb: StringBuilder,
+        leftText: String,
+        rightText: String,
+        design: DocxDesignOptions
+    ) {
+        val escapedFont = escapeXml(design.fontFamily)
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        sb.append(
+            """<w:tbl><w:tblPr>
+            |<w:tblW w:w="9740" w:type="dxa"/>
+            |<w:tblBorders>
+            |<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
+            |</w:tblBorders></w:tblPr>
+            |<w:tr>
+            |<w:tc><w:tcPr><w:tcW w:w="4870" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/></w:tcPr>
+            |<w:p><w:pPr><w:jc w:val="left"/><w:spacing w:before="30" w:after="40"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:sz w:val="20"/><w:szCs w:val="20"/><w:color w:val="1E293B"/></w:rPr>
+            |<w:t xml:space="preserve">${escapeXml(leftText)}</w:t></w:r></w:p></w:tc>
+            |<w:tc><w:tcPr><w:tcW w:w="4870" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/></w:tcPr>
+            |<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:before="30" w:after="40"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:sz w:val="20"/><w:szCs w:val="20"/><w:color w:val="1E293B"/></w:rPr>
+            |<w:t xml:space="preserve">${escapeXml(rightText)}</w:t></w:r></w:p></w:tc>
+            |</w:tr></w:tbl>""".trimMargin().replace("\n", "")
+        )
+    }
+
+    private fun appendDocxTable(
+        sb: StringBuilder,
+        rows: List<List<String>>,
+        design: DocxDesignOptions = DocxDesignOptions()
+    ) {
+        val escapedFont = escapeXml(design.fontFamily)
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        val colCount = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: return
+        val totalTableTwips = 9740
+        val colWidthTwips = (totalTableTwips / colCount).coerceAtLeast(900)
+        sb.append(
+            """<w:tbl><w:tblPr>
+            |<w:tblW w:w="$totalTableTwips" w:type="dxa"/>
+            |<w:tblBorders>
+            |<w:top w:val="single" w:sz="8" w:space="0" w:color="${design.accentHex}"/>
+            |<w:left w:val="single" w:sz="8" w:space="0" w:color="${design.accentHex}"/>
+            |<w:bottom w:val="single" w:sz="8" w:space="0" w:color="${design.accentHex}"/>
+            |<w:right w:val="single" w:sz="8" w:space="0" w:color="${design.accentHex}"/>
+            |<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>
+            |<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>
+            |</w:tblBorders></w:tblPr>""".trimMargin().replace("\n", "")
+        )
+        rows.forEachIndexed { rowIdx, rawRow ->
+            sb.append("<w:tr>")
+            for (c in 0 until colCount) {
+                val cellText = rawRow.getOrNull(c)?.trim().orEmpty()
+                val cellFill = if (rowIdx == 0) design.bannerFillHex else design.pageBgHex
+                sb.append("""<w:tc><w:tcPr><w:tcW w:w="$colWidthTwips" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="$cellFill"/>""")
+                sb.append("""<w:tcMar><w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar>""")
+                sb.append("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"30\" w:after=\"30\"/></w:pPr><w:r>")
+                if (rowIdx == 0) sb.append("""<w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/></w:rPr>""")
+                else sb.append("""<w:rPr>$rFontsXml<w:color w:val="0F172A"/></w:rPr>""")
+                sb.append("""<w:t xml:space="preserve">${escapeXml(cellText)}</w:t></w:r></w:p></w:tc>""")
+            }
+            sb.append("</w:tr>")
+        }
+        sb.append("</w:tbl>")
     }
 
     fun buildXlsxBytes(sheetTitle: String, rows: List<List<String>>): ByteArray {
@@ -768,10 +1140,18 @@ object DocumentExportHelper {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
             }
-            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-            if (maxDim <= 0) return null
+            val origW = boundsOpts.outWidth
+            val origH = boundsOpts.outHeight
+            if (origW <= 0 || origH <= 0) return null
+            val totalPixels = origW.toLong() * origH.toLong()
             var sampleSize = 1
-            while (maxDim / sampleSize > 1600) {
+            // Keep crisp OCR legibility on stitched long screenshots (e.g. 1080x6000) while bounding memory
+            while ((totalPixels / (sampleSize.toLong() * sampleSize.toLong())) > 4_400_000L &&
+                minOf(origW, origH) / (sampleSize * 2) >= 720
+            ) {
+                sampleSize *= 2
+            }
+            while (maxOf(origW, origH) / sampleSize > 5600) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply {
@@ -786,21 +1166,54 @@ object DocumentExportHelper {
         }.getOrNull()
     }
 
+    fun renderPdfBytesToBitmaps(context: Context, pdfBytes: ByteArray, maxPages: Int = 6): List<Bitmap> {
+        if (pdfBytes.isEmpty()) return emptyList()
+        val tempFile = File(context.cacheDir, "jarvis_pdf_render_${System.currentTimeMillis()}.pdf")
+        return try {
+            FileOutputStream(tempFile).use { it.write(pdfBytes) }
+            val pfd = android.os.ParcelFileDescriptor.open(tempFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            val result = mutableListOf<Bitmap>()
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val count = renderer.pageCount.coerceAtMost(maxPages)
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val targetW = 1240
+                            val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
+                                .toInt()
+                                .coerceIn(300, 2000)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            result.add(bmp)
+                        }
+                    }
+                }
+            }
+            result
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed rendering PDF bytes to bitmaps", e)
+            emptyList()
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
     private fun renderOversizedPdfPreviewBitmap(context: Context, uri: Uri): Bitmap? {
         return runCatching {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return null
             pfd.use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
-                    val pageCount = renderer.pageCount.coerceAtMost(3)
+                    val pageCount = renderer.pageCount.coerceAtMost(5)
                     if (pageCount <= 0) return null
                     val pageBitmaps = mutableListOf<Bitmap>()
                     try {
                         for (i in 0 until pageCount) {
                             renderer.openPage(i).use { page ->
-                                val targetW = 1100
+                                val targetW = 1150
                                 val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW)
                                     .toInt()
-                                    .coerceIn(200, 1800)
+                                    .coerceIn(240, 1800)
                                 val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                                 bmp.eraseColor(Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

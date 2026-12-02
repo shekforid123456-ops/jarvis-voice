@@ -7,19 +7,21 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,10 +29,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,14 +42,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -57,10 +57,11 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -71,10 +72,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TableChart
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -82,22 +82,19 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -106,25 +103,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.actions.DocumentExportFormat
 import com.example.ai.PendingConfirmationContext
@@ -172,11 +173,12 @@ fun JarvisConsoleScreen(
     onClearAttachment: () -> Unit,
     onConsumePrefill: () -> Unit,
     onClearChat: () -> Unit = {},
+    onOpenSystemMenu: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
     val density = LocalDensity.current
-    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > with(density) { 80.dp.roundToPx() }
     var draftText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -214,16 +216,16 @@ fun JarvisConsoleScreen(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
-                val centerTop = Offset(size.width * 0.5f, size.height * 0.12f)
+                val centerTop = Offset(size.width * 0.5f, size.height * 0.08f)
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            auraColor.copy(alpha = 0.11f),
-                            auraColor.copy(alpha = 0.03f),
+                            auraColor.copy(alpha = 0.09f),
+                            auraColor.copy(alpha = 0.025f),
                             Color.Transparent
                         ),
                         center = centerTop,
-                        radius = size.maxDimension * 0.58f
+                        radius = size.maxDimension * 0.55f
                     )
                 )
             }
@@ -234,24 +236,24 @@ fun JarvisConsoleScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(0.42f)
+                        .weight(0.38f)
                         .fillMaxHeight(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    HudStatusHeader(
+                    WideHudStatusHeader(
                         uiState = uiState,
                         isBn = isBn,
                         onEnableListener = onEnableListener,
                         onToggleLanguage = onToggleLanguage,
                         onToggleWakeWord = onToggleWakeWord
                     )
-                    OrbStageSection(
+                    WideOrbStageSection(
                         uiState = uiState,
                         isBn = isBn,
                         onOrbClick = onOrbClick,
@@ -259,19 +261,21 @@ fun JarvisConsoleScreen(
                         onEndVoiceConversation = onEndVoiceConversation,
                         onToggleVoiceGender = onToggleVoiceGender
                     )
-                    QuickVoiceSuggestions(
+                    SuggestedFollowUpsRow(
                         isBn = isBn,
                         suggestedFollowUps = uiState.suggestedFollowUps,
+                        showStudioButton = true,
                         onOpenDocStudio = { showDocStudioDialog = true },
-                        onChipClick = onSendText
+                        onChipClick = onSendText,
+                        onDismiss = null
                     )
                 }
 
                 Column(
                     modifier = Modifier
-                        .weight(0.58f)
+                        .weight(0.62f)
                         .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ActiveWorkBanner(
                         visible = uiState.isEditingDocument || uiState.statusDetailText.isNotBlank(),
@@ -302,12 +306,6 @@ fun JarvisConsoleScreen(
                         onShareDocumentImage = onShareDocumentImage,
                         onReattachForEdit = onReattachForEdit,
                         onOpenImageViewer = { fullscreenImagePath = it },
-                        onPickFileToConvert = onPickFileClick,
-                        onPickPhotoToEdit = onPickPhotoClick,
-                        onOpenDocStudio = { showDocStudioDialog = true },
-                        onPrefillResearch = {
-                            draftText = if (isBn) "সঠিক তথ্য যাচাই করে বলো: " else "Verify & research carefully: "
-                        },
                         modifier = Modifier.weight(1f)
                     )
                     AttachedImageStrip(
@@ -339,16 +337,25 @@ fun JarvisConsoleScreen(
                         onConvertTo = onConvertAttachment,
                         onClear = onClearAttachment
                     )
-                    InputDock(
+                    MorphingInputDock(
                         draftText = draftText,
                         onDraftChange = { draftText = it },
                         isBn = isBn,
+                        isKeyboardOpen = isKeyboardOpen,
                         isListening = uiState.assistantStatus == AssistantStatus.LISTENING,
                         isThinking = uiState.assistantStatus == AssistantStatus.THINKING,
                         hasAttachment = uiState.pendingAttachmentUri != null,
+                        suggestedFollowUps = uiState.suggestedFollowUps,
                         onMicClick = onOrbClick,
                         onPickPhotoClick = onPickPhotoClick,
                         onPickFileClick = onPickFileClick,
+                        onOpenDocStudio = { showDocStudioDialog = true },
+                        onPrefillResearch = {
+                            draftText = if (isBn) "সঠিক তথ্য যাচাই করে বলো: " else "Verify & research carefully: "
+                        },
+                        onQuickPrompt = { prompt ->
+                            onSendText(prompt)
+                        },
                         onSend = {
                             if (draftText.isNotBlank() || uiState.pendingAttachmentUri != null) {
                                 onSendText(draftText)
@@ -362,28 +369,20 @@ fun JarvisConsoleScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                HudStatusHeader(
+                // Always-visible sleek Jarvis Orb Command Bar (~52dp tall idle, ~44dp typing)
+                JarvisCommandBar(
                     uiState = uiState,
                     isBn = isBn,
-                    onEnableListener = onEnableListener,
-                    onToggleLanguage = onToggleLanguage,
-                    onToggleWakeWord = onToggleWakeWord
+                    isKeyboardOpen = isKeyboardOpen,
+                    onOrbClick = onOrbClick,
+                    onStopSpeaking = onStopSpeaking,
+                    onEndVoiceConversation = onEndVoiceConversation,
+                    onOpenDocStudio = { showDocStudioDialog = true },
+                    onOpenQuickControls = onOpenSystemMenu
                 )
-
-                AnimatedVisibility(visible = !isKeyboardOpen) {
-                    OrbStageSection(
-                        uiState = uiState,
-                        isBn = isBn,
-                        onOrbClick = onOrbClick,
-                        onStopSpeaking = onStopSpeaking,
-                        onEndVoiceConversation = onEndVoiceConversation,
-                        onToggleVoiceGender = onToggleVoiceGender,
-                        compact = true
-                    )
-                }
 
                 ActiveWorkBanner(
                     visible = uiState.isEditingDocument || uiState.statusDetailText.isNotBlank(),
@@ -403,6 +402,7 @@ fun JarvisConsoleScreen(
                     onCancel = onCancelPending
                 )
 
+                // Spacious open workspace
                 ConversationTranscript(
                     messages = uiState.messages,
                     isBn = isBn,
@@ -417,23 +417,8 @@ fun JarvisConsoleScreen(
                     onShareDocumentImage = onShareDocumentImage,
                     onReattachForEdit = onReattachForEdit,
                     onOpenImageViewer = { fullscreenImagePath = it },
-                    onPickFileToConvert = onPickFileClick,
-                    onPickPhotoToEdit = onPickPhotoClick,
-                    onOpenDocStudio = { showDocStudioDialog = true },
-                    onPrefillResearch = {
-                        draftText = if (isBn) "সঠিক তথ্য যাচাই করে বলো: " else "Verify & research carefully: "
-                    },
                     modifier = Modifier.weight(1f)
                 )
-
-                AnimatedVisibility(visible = !isKeyboardOpen) {
-                    QuickVoiceSuggestions(
-                        isBn = isBn,
-                        suggestedFollowUps = uiState.suggestedFollowUps,
-                        onOpenDocStudio = { showDocStudioDialog = true },
-                        onChipClick = onSendText
-                    )
-                }
 
                 AttachedImageStrip(
                     uriString = uiState.pendingAttachmentUri,
@@ -465,16 +450,25 @@ fun JarvisConsoleScreen(
                     onClear = onClearAttachment
                 )
 
-                InputDock(
+                MorphingInputDock(
                     draftText = draftText,
                     onDraftChange = { draftText = it },
                     isBn = isBn,
+                    isKeyboardOpen = isKeyboardOpen,
                     isListening = uiState.assistantStatus == AssistantStatus.LISTENING,
                     isThinking = uiState.assistantStatus == AssistantStatus.THINKING,
                     hasAttachment = uiState.pendingAttachmentUri != null,
+                    suggestedFollowUps = uiState.suggestedFollowUps,
                     onMicClick = onOrbClick,
                     onPickPhotoClick = onPickPhotoClick,
                     onPickFileClick = onPickFileClick,
+                    onOpenDocStudio = { showDocStudioDialog = true },
+                    onPrefillResearch = {
+                        draftText = if (isBn) "সঠিক তথ্য যাচাই করে বলো: " else "Verify & research carefully: "
+                    },
+                    onQuickPrompt = { prompt ->
+                        onSendText(prompt)
+                    },
                     onSend = {
                         if (draftText.isNotBlank() || uiState.pendingAttachmentUri != null) {
                             onSendText(draftText)
@@ -557,57 +551,218 @@ fun JarvisConsoleScreen(
 }
 
 @Composable
-private fun ActiveWorkBanner(
-    visible: Boolean,
-    detailText: String
+private fun resolveStatusText(uiState: JarvisUiState, isBn: Boolean): String {
+    return when (uiState.assistantStatus) {
+        AssistantStatus.IDLE -> when {
+            uiState.isWakeWordListening && uiState.partialTranscript.isNotBlank() -> uiState.partialTranscript
+            uiState.isVoiceConversationActive && isBn -> "ভয়েস চ্যাট চালু — শুনছি…"
+            uiState.isVoiceConversationActive -> "Voice chat active — listening…"
+            uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive && isBn ->
+                "\"জার্ভিস\" বললে শুনবে • লিখলে লেখা"
+            uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive ->
+                "Say \"Jarvis\" to talk"
+            uiState.isWakeWordListening && isBn -> "\"জার্ভিস\" বললে কথা বলবে"
+            uiState.isWakeWordListening -> "Say \"Jarvis\" to start voice"
+            isBn -> "জার্ভিস প্রস্তুত"
+            else -> stringResource(R.string.status_idle)
+        }
+        AssistantStatus.LISTENING -> uiState.partialTranscript.ifBlank {
+            if (isBn) "শুনছি… আপনার কথা বলুন" else stringResource(R.string.status_listening)
+        }
+        AssistantStatus.THINKING -> uiState.statusDetailText.ifBlank {
+            if (isBn) "জার্ভিস ভাবছে…" else stringResource(R.string.status_thinking)
+        }
+        AssistantStatus.SPEAKING -> if (isBn) "জার্ভিস বলছে…" else stringResource(R.string.status_speaking)
+        AssistantStatus.AWAITING_CONFIRMATION -> if (isBn) "অনুমতির অপেক্ষায়" else stringResource(R.string.status_awaiting_confirm)
+    }
+}
+
+@Composable
+private fun JarvisCommandBar(
+    uiState: JarvisUiState,
+    isBn: Boolean,
+    isKeyboardOpen: Boolean,
+    onOrbClick: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onEndVoiceConversation: () -> Unit,
+    onOpenDocStudio: () -> Unit,
+    onOpenQuickControls: () -> Unit
 ) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut()
+    val statusText = resolveStatusText(uiState, isBn)
+    val metaLine = remember(
+        isBn,
+        uiState.isNotificationAccessEnabled,
+        uiState.unreadCount,
+        uiState.preferences.wakeWordEnabled,
+        uiState.isAlwaysOnServiceActive,
+        uiState.batteryPercent
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-            shape = RoundedCornerShape(14.dp),
+        buildString {
+            append(
+                if (uiState.isNotificationAccessEnabled) {
+                    if (uiState.unreadCount > 0) {
+                        if (isBn) "${uiState.unreadCount} নতুন বার্তা" else "${uiState.unreadCount} new alerts"
+                    } else {
+                        if (isBn) "কল/SMS চালু" else "Listener ON"
+                    }
+                } else {
+                    if (isBn) "কল/SMS বন্ধ" else "Listener OFF"
+                }
+            )
+            if (uiState.preferences.wakeWordEnabled) {
+                append(
+                    if (uiState.isAlwaysOnServiceActive) {
+                        if (isBn) " • লক চালু" else " • Lock"
+                    } else {
+                        if (isBn) " • ওয়েক" else " • Wake"
+                    }
+                )
+            }
+            append(" • ${uiState.batteryPercent}%")
+            append(if (isBn) " • বাংলা" else " • ENG")
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)),
+        shadowElevation = 1.5.dp,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+            )
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("active_work_banner")
+                .padding(horizontal = 8.dp, vertical = if (isKeyboardOpen) 4.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Jarvis signature Orb — always present on screen
+            JarvisOrb(
+                status = uiState.assistantStatus,
+                rmsLevel = uiState.rmsLevel,
+                onClick = onOrbClick,
+                orbSize = if (isKeyboardOpen) 34.dp else 44.dp
+            )
+
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenQuickControls),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isKeyboardOpen) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (uiState.isNotificationAccessEnabled) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    }
+                                )
+                        )
+                        Text(
+                            text = metaLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (uiState.assistantStatus == AssistantStatus.SPEAKING || uiState.isVoiceConversationActive) {
+                VoiceStopPill(
+                    isBn = isBn,
+                    isSpeaking = uiState.assistantStatus == AssistantStatus.SPEAKING,
+                    onStopSpeaking = onStopSpeaking,
+                    onEndVoiceConversation = onEndVoiceConversation
+                )
+            }
+
+            FilledIconButton(
+                onClick = onOpenDocStudio,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ),
+                modifier = Modifier
+                    .size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("doc_studio_chip")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = if (isBn) "ডকুমেন্ট স্টুডিও" else "Document Studio",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onOpenQuickControls)
+                    .testTag("quick_controls_button")
             ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
+                        imageVector = Icons.Rounded.GridView,
+                        contentDescription = if (isBn) "সিস্টেম মেনু" else "System Menu",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.labelLarge,
+                        text = if (isBn) "মেনু" else "Menu",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    if (!uiState.isNotificationAccessEnabled || uiState.unreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (uiState.unreadCount > 0) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.tertiary
+                                )
+                        )
+                    }
                 }
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
             }
         }
     }
 }
 
 @Composable
-private fun HudStatusHeader(
+private fun WideHudStatusHeader(
     uiState: JarvisUiState,
     isBn: Boolean,
     onEnableListener: () -> Unit,
@@ -641,28 +796,13 @@ private fun HudStatusHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (uiState.isNotificationAccessEnabled) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.tertiary
-                            }
-                        )
-                )
                 Icon(
                     imageVector = if (uiState.isNotificationAccessEnabled) {
                         Icons.Rounded.NotificationsActive
                     } else {
                         Icons.Rounded.NotificationsOff
                     },
-                    contentDescription = stringResource(
-                        if (uiState.isNotificationAccessEnabled) R.string.notif_access_active
-                        else R.string.notif_access_inactive
-                    ),
+                    contentDescription = null,
                     tint = if (uiState.isNotificationAccessEnabled) {
                         MaterialTheme.colorScheme.secondary
                     } else {
@@ -672,16 +812,11 @@ private fun HudStatusHeader(
                 )
                 Text(
                     text = if (uiState.isNotificationAccessEnabled) {
-                        if (uiState.unreadCount > 0) {
-                            if (isBn) "${uiState.unreadCount} নতুন" else "${uiState.unreadCount} New"
-                        } else {
-                            if (isBn) "লিসেনার চালু" else "Listener"
-                        }
+                        if (isBn) "লিসেনার চালু" else "Listener"
                     } else {
                         if (isBn) "কল/SMS দিন" else "Listener"
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
@@ -696,10 +831,6 @@ private fun HudStatusHeader(
                 } else {
                     MaterialTheme.colorScheme.surface
                 },
-                border = if (uiState.preferences.wakeWordEnabled) null else BorderStroke(
-                    0.7.dp,
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                ),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -712,27 +843,14 @@ private fun HudStatusHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = if (isBn) "জার্ভিস ওয়েক-ওয়ার্ড" else "Wake word",
-                        tint = if (uiState.preferences.wakeWordEnabled) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(13.dp)
-                    )
+                    Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(13.dp))
                     Text(
-                        text = when {
-                            uiState.preferences.wakeWordEnabled && uiState.isAlwaysOnServiceActive ->
-                                if (isBn) "লক চালু" else "Lock ON"
-                            uiState.preferences.wakeWordEnabled ->
-                                if (isBn) "ওয়েক চালু" else "Wake ON"
-                            else ->
-                                if (isBn) "ওয়েক অফ" else "Wake"
+                        text = if (uiState.preferences.wakeWordEnabled) {
+                            if (isBn) "ওয়েক চালু" else "Wake ON"
+                        } else {
+                            if (isBn) "ওয়েক অফ" else "Wake"
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.labelSmall
                     )
                 }
             }
@@ -749,15 +867,11 @@ private fun HudStatusHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BatteryChargingFull,
-                        contentDescription = "Battery ${uiState.batteryPercent}%",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(13.dp)
                     )
-                    Text(
-                        text = "${uiState.batteryPercent}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Text("${uiState.batteryPercent}%", style = MaterialTheme.typography.labelSmall)
                 }
             }
 
@@ -783,176 +897,72 @@ private fun HudStatusHeader(
 }
 
 @Composable
-private fun OrbStageSection(
+private fun WideOrbStageSection(
     uiState: JarvisUiState,
     isBn: Boolean,
     onOrbClick: () -> Unit,
     onStopSpeaking: () -> Unit,
     onEndVoiceConversation: () -> Unit,
-    onToggleVoiceGender: () -> Unit,
-    compact: Boolean = false
+    onToggleVoiceGender: () -> Unit
 ) {
-    val statusText = when (uiState.assistantStatus) {
-        AssistantStatus.IDLE -> when {
-            uiState.isWakeWordListening && uiState.partialTranscript.isNotBlank() -> uiState.partialTranscript
-            uiState.isVoiceConversationActive && isBn ->
-                "ভয়েস চ্যাট চালু — শুনছি… (থামতে \"থামো\" বলুন)"
-            uiState.isVoiceConversationActive ->
-                "Voice chat active — say \"Stop\" to pause"
-            uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive && isBn ->
-                "\"জার্ভিস\" বললে কথা বলবে • লিখলে শুধু লেখা"
-            uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive ->
-                "Say \"Jarvis\" to talk • Typing is text-only"
-            uiState.isWakeWordListening && isBn -> "\"জার্ভিস\" বলুন (লিখলে শুধু লেখা)"
-            uiState.isWakeWordListening -> "Say \"Jarvis\" to start voice talk"
-            isBn -> "মাইকে বা \"জার্ভিস\" বলুন • লিখলে শুধু লেখা"
-            else -> stringResource(R.string.status_idle)
-        }
-        AssistantStatus.LISTENING -> uiState.partialTranscript.ifBlank {
-            if (uiState.isVoiceConversationActive) {
-                if (isBn) "শুনছি… কথা বলুন (থামতে \"থামো\" বলুন)" else "Listening… (say \"Stop\" anytime)"
-            } else {
-                if (isBn) "শুনছি… আপনার কথা বলুন" else stringResource(R.string.status_listening)
-            }
-        }
-        AssistantStatus.THINKING -> uiState.statusDetailText.ifBlank {
-            if (isBn) "জার্ভিস ভাবছে ও যাচাই করছে…" else stringResource(R.string.status_thinking)
-        }
-        AssistantStatus.SPEAKING -> if (isBn) "জার্ভিস বলছে…" else stringResource(R.string.status_speaking)
-        AssistantStatus.AWAITING_CONFIRMATION -> if (isBn) "আপনার অনুমতির অপেক্ষায়" else stringResource(R.string.status_awaiting_confirm)
-    }
-
     val isFemaleVoice = VoicePipeline.isFemaleVoice(uiState.preferences.voiceName)
-    val showHeroOrb = !compact ||
-        uiState.messages.size <= 2 ||
-        uiState.isVoiceConversationActive ||
-        uiState.assistantStatus != AssistantStatus.IDLE
+    val statusText = resolveStatusText(uiState, isBn)
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = 0.85f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        if (showHeroOrb) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                JarvisOrb(
-                    status = uiState.assistantStatus,
-                    rmsLevel = uiState.rmsLevel,
-                    onClick = onOrbClick,
-                    orbSize = if (compact) 98.dp else 144.dp
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    VoiceGenderPill(
-                        isBn = isBn,
-                        isFemaleVoice = isFemaleVoice,
-                        onClick = onToggleVoiceGender
-                    )
-                    if (uiState.assistantStatus == AssistantStatus.SPEAKING || uiState.isVoiceConversationActive) {
-                        VoiceStopPill(
-                            isBn = isBn,
-                            isSpeaking = uiState.assistantStatus == AssistantStatus.SPEAKING,
-                            onStopSpeaking = onStopSpeaking,
-                            onEndVoiceConversation = onEndVoiceConversation
-                        )
-                    }
-                }
-            }
-        } else {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                shadowElevation = 1.dp,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    JarvisOrb(
-                        status = uiState.assistantStatus,
-                        rmsLevel = uiState.rmsLevel,
-                        onClick = onOrbClick,
-                        orbSize = 42.dp
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    VoiceGenderPill(
-                        isBn = isBn,
-                        isFemaleVoice = isFemaleVoice,
-                        onClick = onToggleVoiceGender
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoiceGenderPill(
-    isBn: Boolean,
-    isFemaleVoice: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f),
-        shape = RoundedCornerShape(50),
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .testTag("quick_voice_toggle_pill")
-            .clickable(onClick = onClick)
-    ) {
+        JarvisOrb(
+            status = uiState.assistantStatus,
+            rmsLevel = uiState.rmsLevel,
+            onClick = onOrbClick,
+            orbSize = 136.dp
+        )
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.RecordVoiceOver,
-                contentDescription = if (isBn) "কণ্ঠ পরিবর্তন করুন" else "Switch voice",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = if (isBn) {
-                    if (isFemaleVoice) "মেয়ের কণ্ঠ" else "ছেলের কণ্ঠ"
-                } else {
-                    if (isFemaleVoice) "Female" else "Male"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .testTag("quick_voice_toggle_pill")
+                    .clickable(onClick = onToggleVoiceGender)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = if (isBn) {
+                            if (isFemaleVoice) "মেয়ের কণ্ঠ" else "ছেলের কণ্ঠ"
+                        } else {
+                            if (isFemaleVoice) "Female" else "Male"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (uiState.assistantStatus == AssistantStatus.SPEAKING || uiState.isVoiceConversationActive) {
+                VoiceStopPill(
+                    isBn = isBn,
+                    isSpeaking = uiState.assistantStatus == AssistantStatus.SPEAKING,
+                    onStopSpeaking = onStopSpeaking,
+                    onEndVoiceConversation = onEndVoiceConversation
+                )
+            }
         }
     }
 }
@@ -973,25 +983,76 @@ private fun VoiceStopPill(
             .clickable(onClick = { if (isSpeaking) onStopSpeaking() else onEndVoiceConversation() })
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Stop,
                 contentDescription = stringResource(R.string.stop_speaking),
                 tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = if (isSpeaking) {
                     if (isBn) "থামুন" else "Stop"
                 } else {
-                    if (isBn) "কথা বন্ধ" else "End Talk"
+                    if (isBn) "বন্ধ" else "End"
                 },
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
+        }
+    }
+}
+
+@Composable
+private fun ActiveWorkBanner(
+    visible: Boolean,
+    detailText: String
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("active_work_banner")
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            }
         }
     }
 }
@@ -1014,33 +1075,34 @@ private fun MicPermissionPromptBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Mic,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
             Text(
                 text = if (isBn) {
-                    "\"জার্ভিস\" বললেই উত্তর পেতে মাইক্রোফোন অনুমতি দিন"
+                    "\"জার্ভিস\" বললেই শুনতে মাইক্রোফোন দিন"
                 } else {
                     "Allow microphone to activate \"Jarvis\" hands-free"
                 },
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.weight(1f)
             )
             Button(
                 onClick = onGrantClick,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("grant_mic_banner_button")
             ) {
-                Text(if (isBn) "চালু করুন" else "Enable")
+                Text(if (isBn) "চালু করুন" else "Enable", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -1070,8 +1132,8 @@ private fun PendingActionBanner(
                     .testTag("pending_confirmation_card")
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = if (isBn) "আপনার অনুমতি প্রয়োজন:" else "Awaiting your confirmation:",
@@ -1080,12 +1142,13 @@ private fun PendingActionBanner(
                     )
                     Text(
                         text = pending.description,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = onConfirm,
@@ -1098,9 +1161,9 @@ private fun PendingActionBanner(
                                 .minimumInteractiveComponentSize()
                                 .testTag("confirm_yes_button")
                         ) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isBn) "হ্যাঁ, পড়ুন / করুন" else stringResource(R.string.confirm_yes))
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isBn) "হ্যাঁ, করুন" else stringResource(R.string.confirm_yes))
                         }
                         OutlinedButton(
                             onClick = onCancel,
@@ -1109,8 +1172,8 @@ private fun PendingActionBanner(
                                 .minimumInteractiveComponentSize()
                                 .testTag("confirm_no_button")
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(if (isBn) "না, থাক" else stringResource(R.string.confirm_no))
                         }
                     }
@@ -1133,10 +1196,6 @@ private fun ConversationTranscript(
     onShareDocumentImage: (String) -> Unit,
     onReattachForEdit: (String) -> Unit,
     onOpenImageViewer: (String) -> Unit,
-    onPickFileToConvert: () -> Unit,
-    onPickPhotoToEdit: () -> Unit,
-    onOpenDocStudio: () -> Unit,
-    onPrefillResearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val timeFmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
@@ -1174,12 +1233,12 @@ private fun ConversationTranscript(
                         width = 0.7.dp,
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                     ),
-                    shadowElevation = if (msg.isUser) 0.dp else 1.5.dp,
+                    shadowElevation = if (msg.isUser) 0.dp else 1.dp,
                     modifier = Modifier.widthIn(max = 342.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         if (!msg.tagLabel.isNullOrBlank()) {
                             Surface(
@@ -1191,7 +1250,7 @@ private fun ConversationTranscript(
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -1257,7 +1316,7 @@ private fun ConversationTranscript(
                                             .clickable { showActionsForOlder = true }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
@@ -1265,7 +1324,7 @@ private fun ConversationTranscript(
                                                 imageVector = Icons.Rounded.MoreHoriz,
                                                 contentDescription = if (isBn) "আরও অপশন" else "More actions",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(14.dp)
+                                                modifier = Modifier.size(13.dp)
                                             )
                                             Text(
                                                 text = if (isBn) "অপশন" else "Tools",
@@ -1312,152 +1371,12 @@ private fun ConversationTranscript(
                 }
             }
         }
-
-        if (messages.size <= 2) {
-            item(key = "quick_tools_bento") {
-                QuickCapabilitiesBentoGrid(
-                    isBn = isBn,
-                    onPickFileToConvert = onPickFileToConvert,
-                    onPickPhotoToEdit = onPickPhotoToEdit,
-                    onPrefillResearch = onPrefillResearch,
-                    onOpenDocStudio = onOpenDocStudio
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickCapabilitiesBentoGrid(
-    isBn: Boolean,
-    onPickFileToConvert: () -> Unit,
-    onPickPhotoToEdit: () -> Unit,
-    onPrefillResearch: () -> Unit,
-    onOpenDocStudio: () -> Unit
-) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-            .testTag("quick_tools_bento")
-    ) {
-        Text(
-            text = if (isBn) "দ্রুত টুলস ও স্মার্ট সুবিধা" else "Quick Smart Tools",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 2.dp)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            QuickBentoCard(
-                icon = Icons.Rounded.AttachFile,
-                accentColor = MaterialTheme.colorScheme.primary,
-                title = if (isBn) "ফাইল / PDF রূপান্তর" else "Convert File / PDF",
-                subtitle = if (isBn) "Word, Excel ও PDF বানান" else "To Word, Excel & PDF",
-                onClick = onPickFileToConvert,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bento_convert_file")
-            )
-            QuickBentoCard(
-                icon = Icons.Rounded.AutoFixHigh,
-                accentColor = MaterialTheme.colorScheme.secondary,
-                title = if (isBn) "কাগজ ও ছবি এডিট" else "Edit Official Paper",
-                subtitle = if (isBn) "নাম, তথ্য ও বানান ঠিক করুন" else "Fix info, spelling & errors",
-                onClick = onPickPhotoToEdit,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bento_edit_paper")
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            QuickBentoCard(
-                icon = Icons.Rounded.AutoAwesome,
-                accentColor = MaterialTheme.colorScheme.tertiary,
-                title = if (isBn) "গুগল রিসার্চ ও তথ্য" else "Verified Research",
-                subtitle = if (isBn) "যাচাইকৃত নির্ভুল উত্তর পান" else "Double-checked accurate answers",
-                onClick = onPrefillResearch,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bento_research")
-            )
-            QuickBentoCard(
-                icon = Icons.Rounded.Description,
-                accentColor = MaterialTheme.colorScheme.primary,
-                title = if (isBn) "ডকুমেন্ট স্টুডিও" else "Document Studio",
-                subtitle = if (isBn) "আবেদন, চিঠি ও হিসাব শিট" else "Letters, notices & sheets",
-                onClick = onOpenDocStudio,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bento_doc_studio")
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickBentoCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    accentColor: Color,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-        shadowElevation = 1.5.dp,
-        shape = RoundedCornerShape(20.dp),
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Surface(
-                color = accentColor.copy(alpha = 0.12f),
-                shape = CircleShape,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 
 @Composable
 private fun CompactBubbleAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     tint: Color,
     onClick: () -> Unit
@@ -1513,7 +1432,7 @@ private fun MessageImageCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = 240.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onOpenViewer)
             ) {
@@ -1642,69 +1561,47 @@ private fun MessageImageCard(
 }
 
 @Composable
-private fun QuickVoiceSuggestions(
+private fun SuggestedFollowUpsRow(
     isBn: Boolean,
     suggestedFollowUps: List<String>,
+    showStudioButton: Boolean,
     onOpenDocStudio: () -> Unit,
-    onChipClick: (String) -> Unit
+    onChipClick: (String) -> Unit,
+    onDismiss: (() -> Unit)?
 ) {
-    val staticSuggestions = remember(isBn) {
-        if (isBn) {
-            listOf(
-                "আজকের আপডেট",
-                "কী খবর?",
-                "কে ফোন দিয়েছে?",
-                "ভলিউম বাড়াও",
-                "ক্যামেরা খোলো",
-                "ব্যাটারি কত?",
-                "টর্চ জ্বালাও"
-            )
-        } else {
-            listOf(
-                "Today's briefing",
-                "What's new?",
-                "Who called me?",
-                "Volume up",
-                "Open camera",
-                "Battery status?",
-                "Turn on flashlight"
-            )
-        }
-    }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AssistChip(
-            onClick = onOpenDocStudio,
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.AutoFixHigh,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(15.dp)
-                )
-            },
-            label = {
-                Text(
-                    text = if (isBn) "সব সুবিধা ও স্টুডিও" else "All Tools & Studio",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            colors = AssistChipDefaults.assistChipColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                labelColor = MaterialTheme.colorScheme.onSecondaryContainer
-            ),
-            border = null,
-            shape = RoundedCornerShape(50),
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("doc_studio_chip")
-        )
+        if (showStudioButton) {
+            AssistChip(
+                onClick = onOpenDocStudio,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = if (isBn) "ডকুমেন্ট স্টুডিও" else "Doc Studio",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ),
+                border = null,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("doc_studio_chip")
+            )
+        }
 
         suggestedFollowUps.forEachIndexed { idx, followUp ->
             AssistChip(
@@ -1714,13 +1611,13 @@ private fun QuickVoiceSuggestions(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 },
                 label = {
                     Text(
                         text = followUp,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                 },
@@ -1730,32 +1627,22 @@ private fun QuickVoiceSuggestions(
                 ),
                 border = null,
                 shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("suggested_followup_chip_$idx")
+                modifier = Modifier.testTag("suggested_followup_chip_$idx")
             )
         }
 
-        staticSuggestions.forEachIndexed { idx, prompt ->
-            AssistChip(
-                onClick = { onChipClick(prompt) },
-                label = {
-                    Text(
-                        text = prompt,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    labelColor = MaterialTheme.colorScheme.onSurface
-                ),
-                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("quick_prompt_chip_$idx")
-            )
+        if (onDismiss != null) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = if (isBn) "সাজেশন লুকান" else "Hide suggestions",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
         }
     }
 }
@@ -1800,8 +1687,8 @@ private fun AttachedImageStrip(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.60f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1810,13 +1697,13 @@ private fun AttachedImageStrip(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (thumbnail != null) {
                             Image(
@@ -1824,14 +1711,14 @@ private fun AttachedImageStrip(
                                 contentDescription = if (isBn) "সংযুক্ত কাগজ বা ছবি" else "Attached photo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(34.dp)
                                     .clip(RoundedCornerShape(8.dp))
                             )
                         } else {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(46.dp)
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -1843,132 +1730,113 @@ private fun AttachedImageStrip(
                                         },
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = resolvedName,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isBn) {
-                                    "এক ট্যাপে Word, Excel ও PDF বানাতে বা বিশ্লেষণ করতে নিচে চাপুন"
-                                } else {
-                                    "Convert to Word, Excel, or PDF in one tap below"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = resolvedName,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
 
                         IconButton(
                             onClick = onClear,
-                            modifier = Modifier.testTag("clear_attached_photo_button")
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("clear_attached_photo_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = if (isBn) "ফাইল সরান" else "Remove attachment",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
                             onClick = { onConvertTo(DocumentExportFormat.WORD) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("convert_to_word_button")
                         ) {
-                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Word",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text("Word", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         Button(
                             onClick = { onConvertTo(DocumentExportFormat.EXCEL) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("convert_to_excel_button")
                         ) {
-                            Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Excel",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text("Excel", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         Button(
                             onClick = { onConvertTo(DocumentExportFormat.PDF) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("convert_to_pdf_button")
                         ) {
-                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "PDF",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text("PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = onOpenEditDialog,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .weight(1.1f)
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("edit_photo_paper_button")
                         ) {
-                            Text(
-                                text = if (isBn) "নাম/তথ্য এডিট" else "Edit Info",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(if (isBn) "এডিট" else "Edit", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onCheckMistakes,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("check_photo_mistakes_button")
                         ) {
-                            Text(
-                                text = if (isBn) "ভুল ধরো" else "Fix Errors",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(if (isBn) "ভুল ধরো" else "Fix Errors", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onQuickAnalyze,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 36.dp)
                                 .testTag("quick_analyze_photo_button")
                         ) {
-                            Text(
-                                text = if (isBn) "পড়ে শোনাও" else "Read",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(if (isBn) "পড়ে বলো" else "Read", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 }
@@ -1977,575 +1845,511 @@ private fun AttachedImageStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InputDock(
+private fun MorphingInputDock(
     draftText: String,
     onDraftChange: (String) -> Unit,
     isBn: Boolean,
+    isKeyboardOpen: Boolean,
     isListening: Boolean,
     isThinking: Boolean,
     hasAttachment: Boolean,
+    suggestedFollowUps: List<String>,
     onMicClick: () -> Unit,
     onPickPhotoClick: () -> Unit,
     onPickFileClick: () -> Unit,
+    onOpenDocStudio: () -> Unit,
+    onPrefillResearch: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
     onSend: () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-        shape = RoundedCornerShape(28.dp),
-        shadowElevation = 3.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            IconButton(
-                onClick = onPickPhotoClick,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("attach_photo_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AddPhotoAlternate,
-                    contentDescription = "Attach paper or photo",
-                    tint = if (hasAttachment) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
+    var isInputFocused by remember { mutableStateOf(false) }
+    var showToolsDrawer by remember { mutableStateOf(false) }
+    var wasKeyboardOpen by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    val constantKeyboardOptions = remember {
+        KeyboardOptions(
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Default
+        )
+    }
 
-            IconButton(
-                onClick = onPickFileClick,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("attach_file_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AttachFile,
-                    contentDescription = "Attach any file or PDF",
-                    tint = if (hasAttachment) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+    LaunchedEffect(isKeyboardOpen) {
+        if (wasKeyboardOpen && !isKeyboardOpen && isInputFocused) {
+            focusManager.clearFocus()
+        }
+        if (isKeyboardOpen) {
+            showToolsDrawer = false
+        }
+        wasKeyboardOpen = isKeyboardOpen
+    }
 
-            OutlinedTextField(
-                value = draftText,
-                onValueChange = onDraftChange,
-                placeholder = {
-                    Text(
-                        text = if (isBn) "জার্ভিসকে লিখুন…" else "Message Jarvis…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("command_text_input")
-            )
+    val isExpanded = isInputFocused || isKeyboardOpen || draftText.isNotBlank() || hasAttachment
 
-            IconButton(
-                onClick = onMicClick,
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = if (isListening) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                    contentColor = if (isListening) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("dock_mic_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Mic,
-                    contentDescription = "Voice microphone",
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-
-            FilledIconButton(
-                onClick = onSend,
-                enabled = (draftText.isNotBlank() || hasAttachment) && !isThinking,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .size(44.dp)
-                    .minimumInteractiveComponentSize()
-                    .testTag("send_command_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Send command",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+    val handleSendAndCollapse = {
+        if ((draftText.isNotBlank() || hasAttachment) && !isThinking) {
+            onSend()
+            showToolsDrawer = false
+            focusManager.clearFocus()
+            keyboardController?.hide()
         }
     }
-}
 
-@Composable
-private fun EditPaperPromptDialog(
-    isBn: Boolean,
-    onSubmitEdit: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var editPrompt by remember { mutableStateOf("") }
-    val presets = if (isBn) {
-        listOf(
-            "এই কাগজের ছবিতে নাম বদলে দাও: ",
-            "এই কাগজ/ফর্মে ঠিকানা পরিবর্তন করে দাও: ",
-            "পদবি, তারিখ বা সিরিয়াল নম্বর ঠিক করে দাও: ",
-            "অফিসিয়াল কাগজের সব বানান ও তথ্য ছবিতেই পরিষ্কারভাবে ঠিক করে দাও।"
-        )
-    } else {
-        listOf(
-            "Change the name on this paper to: ",
-            "Update the address on this paper to: ",
-            "Fix the designation, date, or reference number to: ",
-            "Fix all spelling and official details cleanly directly on this document."
-        )
+    val quickChips = remember(isBn, suggestedFollowUps) {
+        if (suggestedFollowUps.isNotEmpty()) {
+            suggestedFollowUps.take(4)
+        } else if (isBn) {
+            listOf("আজকের আপডেট", "কে ফোন দিয়েছে?", "ভলিউম বাড়াও", "ব্যাটারি কত?")
+        } else {
+            listOf("Today's briefing", "Who called me?", "Volume up", "Battery status?")
+        }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.AutoFixHigh,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(if (isBn) "যেকোনো কাগজ বা অফিসিয়াল ডকুমেন্ট এডিট" else "Edit Any Paper or Official Document")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (isBn) {
-                        "নাম, ঠিকানা, পদবি, তারিখ, নম্বর বা বানান কী পরিবর্তন করতে চান নিচে লিখুন অথবা প্রিসেটে ট্যাপ করুন:"
-                    } else {
-                        "Describe what name, address, date, number, or spelling you want updated:"
-                    },
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                OutlinedTextField(
-                    value = editPrompt,
-                    onValueChange = { editPrompt = it },
-                    placeholder = {
-                        Text(
-                            if (isBn) "যেমন: নাম বদলে মো: করিম আহমেদ ও ঠিকানা ঢাকা করো" else "e.g., Change name to Karim Ahmed and address to Dhaka"
-                        )
-                    },
-                    minLines = 2,
-                    maxLines = 4,
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Organized expandable bottom tool & shortcut tray (appears ONLY when '+' is tapped)
+        AnimatedVisibility(
+            visible = showToolsDrawer && !isKeyboardOpen,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_tools_bento")
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("edit_paper_instruction_input")
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    presets.forEach { preset ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { editPrompt = preset }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBn) "সব কাজের অপশন" else "All Quick Tools",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        IconButton(
+                            onClick = { showToolsDrawer = false },
+                            modifier = Modifier.size(28.dp)
                         ) {
-                            Text(
-                                text = preset,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = if (isBn) "বন্ধ করুন" else "Close",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    // 4 balanced system action tiles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BottomSystemTile(
+                            icon = Icons.Rounded.AddPhotoAlternate,
+                            label = if (isBn) "ছবি / এডিট" else "Photo",
+                            tint = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            testTag = "bento_edit_paper",
+                            onClick = {
+                                showToolsDrawer = false
+                                onPickPhotoClick()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BottomSystemTile(
+                            icon = Icons.Rounded.AttachFile,
+                            label = if (isBn) "PDF / ফাইল" else "File / PDF",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                            testTag = "bento_convert_file",
+                            onClick = {
+                                showToolsDrawer = false
+                                onPickFileClick()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BottomSystemTile(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = if (isBn) "স্টুডিও" else "Studio",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                            testTag = "bento_doc_studio",
+                            onClick = {
+                                showToolsDrawer = false
+                                onOpenDocStudio()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BottomSystemTile(
+                            icon = Icons.Rounded.TravelExplore,
+                            label = if (isBn) "রিসার্চ" else "Research",
+                            tint = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                            testTag = "bento_research",
+                            onClick = {
+                                showToolsDrawer = false
+                                onPrefillResearch()
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickChips.forEachIndexed { idx, promptText ->
+                            AssistChip(
+                                onClick = {
+                                    showToolsDrawer = false
+                                    onQuickPrompt(promptText)
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = promptText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    labelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = null,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.testTag("suggested_followup_chip_$idx")
                             )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val prompt = editPrompt.trim().ifBlank {
-                        if (isBn) "এই সরকারি, অফিসিয়াল বা ব্যক্তিগত কাগজ, PDF বা ছবির সব ভুল ও লেখা হুবহু রেখে পরিষ্কারভাবে ঠিক করে দাও।" else "Cleanly fix any errors in this document verbatim."
-                    }
-                    onSubmitEdit(prompt)
-                },
-                modifier = Modifier.testTag("confirm_edit_paper_button")
-            ) {
-                Text(if (isBn) "এডিট ও ঠিক করুন" else "Apply Edit")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (isBn) "বাতিল" else "Cancel")
-            }
         }
-    )
-}
 
-@Composable
-private fun DocumentStudioDialog(
-    isBn: Boolean,
-    hasAttachment: Boolean,
-    onPickFileToConvert: () -> Unit,
-    onAttachPhotoAndEdit: () -> Unit,
-    onRunCommand: (String) -> Unit,
-    onPrefillCommand: (String) -> Unit,
-    onClearChat: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.AutoFixHigh,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(if (isBn) "স্মার্ট সুবিধা ও ডকুমেন্ট স্টুডিও" else "Smart Tools & Document Studio")
-        },
-        text = {
+        // Unified Input Card — single continuous BasicTextField that NEVER unmounts!
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                width = if (isExpanded) 1.1.dp else 0.75.dp,
+                color = if (isExpanded) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.50f)
+                }
+            ),
+            shape = RoundedCornerShape(if (isExpanded) 22.dp else 26.dp),
+            shadowElevation = if (isExpanded) 5.dp else 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+        ) {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (isExpanded) 10.dp else 6.dp,
+                        vertical = if (isExpanded) 8.dp else 4.dp
+                    )
             ) {
-                Text(
-                    text = if (isBn) {
-                        "ফাইল/PDF/ছবি রূপান্তর ও সরকারি বা অফিসিয়াল কাগজ এডিট:"
-                    } else {
-                        "Convert files/PDF/photos or edit official documents:"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.AttachFile,
-                    title = if (isBn) {
-                        "যেকোনো ফাইল / PDF / ছবি → Word, Excel ও PDF"
-                    } else {
-                        "Any File / PDF / Photo → Word, Excel & PDF"
-                    },
-                    onClick = onPickFileToConvert
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.AddPhotoAlternate,
-                    title = if (isBn) {
-                        if (hasAttachment) "সংযুক্ত কাগজের নাম/ঠিকানা এডিট করুন" else "কাগজ বা অফিসিয়াল ডকুমেন্টের ছবি এডিট করুন"
-                    } else {
-                        "Edit Paper / Official Document Photo"
-                    },
-                    onClick = onAttachPhotoAndEdit
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.Description,
-                    title = if (isBn) "অফিসিয়াল ছুটির আবেদনপত্র → Word (.docx)" else "Draft Official Leave Letter → Word",
-                    onClick = {
-                        onRunCommand(
-                            if (isBn) "একটি আনুষ্ঠানিক অফিসিয়াল ছুটির আবেদনপত্র বাংলায় লিখে Microsoft Word ফাইল করে দাও।"
-                            else "Write a formal office leave application and export it as a Microsoft Word file."
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = if (isExpanded) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Compact '+' button on collapsed dock
+                    AnimatedVisibility(visible = !isExpanded) {
+                        FilledTonalIconButton(
+                            onClick = { showToolsDrawer = !showToolsDrawer },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (showToolsDrawer) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                                },
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("tools_drawer_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showToolsDrawer) Icons.Rounded.Close else Icons.Rounded.Add,
+                                contentDescription = if (isBn) "অপশন ও ফাইল" else "Tools and files",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                )
 
-                StudioActionRow(
-                    icon = Icons.Rounded.Description,
-                    title = if (isBn) "চাকরির সিভি / বায়োডাটা (CV) → Word (.docx)" else "Professional CV / Resume → Word",
-                    onClick = {
-                        onRunCommand(
-                            if (isBn) "একটি সুন্দর, প্রফেশনাল বাংলা/ইংরেজি চাকরির সিভি বা বায়োডাটা ফরম্যাট তৈরি করে Microsoft Word (.docx) ফাইল বানিয়ে দাও।"
-                            else "Create a clean, professional CV/Resume template and export it as a Microsoft Word (.docx) file."
-                        )
+                    // ONE AND ONLY BasicTextField — stays mounted across compact <-> expanded transitions
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = onDraftChange,
+                        singleLine = false,
+                        minLines = if (isExpanded) 2 else 1,
+                        maxLines = if (isExpanded) 5 else 2,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = constantKeyboardOptions,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = if (isExpanded) 56.dp else 42.dp, max = 140.dp)
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { focusState ->
+                                isInputFocused = focusState.isFocused
+                                if (focusState.isFocused) {
+                                    showToolsDrawer = false
+                                }
+                            }
+                            .testTag("command_text_input"),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                contentAlignment = if (isExpanded) Alignment.TopStart else Alignment.CenterStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (isExpanded) 4.dp else 8.dp,
+                                        vertical = if (isExpanded) 4.dp else 6.dp
+                                    )
+                            ) {
+                                if (draftText.isEmpty()) {
+                                    Text(
+                                        text = if (isBn) {
+                                            if (isExpanded) "জার্ভিসকে বিস্তারিত লিখুন…" else "জার্ভিসকে লিখুন…"
+                                        } else {
+                                            if (isExpanded) "Write your message to Jarvis…" else "Message Jarvis…"
+                                        },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
+
+                    // Compact Mic button on collapsed dock
+                    AnimatedVisibility(visible = !isExpanded) {
+                        IconButton(
+                            onClick = onMicClick,
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = if (isListening) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                contentColor = if (isListening) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("dock_mic_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice microphone",
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
-                )
+                }
 
-                StudioActionRow(
-                    icon = Icons.Rounded.PictureAsPdf,
-                    title = if (isBn) "অফিসিয়াল চিঠি / প্রত্যয়নপত্র → PDF" else "Draft Official Notice / Letter → PDF",
-                    onClick = {
-                        onRunCommand(
-                            if (isBn) "একটি সুন্দর অফিসিয়াল প্রত্যয়নপত্র বা নোটিশ বাংলায় লিখে PDF ফাইল বানিয়ে দাও।"
-                            else "Write a formal certificate or official notice and export it as PDF."
-                        )
+                // Expanded bottom toolbar when focused / typing / attachment active
+                AnimatedVisibility(
+                    visible = isExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onPickPhotoClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("attach_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = "Attach paper or photo",
+                                tint = if (hasAttachment) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onPickFileClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("attach_file_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = "Attach any file or PDF",
+                                tint = if (hasAttachment) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenDocStudio,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("dock_studio_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = if (isBn) "ডকুমেন্ট স্টুডিও" else "Document Studio",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onMicClick,
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = if (isListening) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                contentColor = if (isListening) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("dock_mic_button_expanded")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice microphone",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        IconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("collapse_input_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isBn) "কীবোর্ড নামান" else "Hide keyboard",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+
+                        FilledIconButton(
+                            onClick = handleSendAndCollapse,
+                            enabled = (draftText.isNotBlank() || hasAttachment) && !isThinking,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("send_command_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send command",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.TableChart,
-                    title = if (isBn) "মাসিক হিসাব / খরচের তালিকা → Excel (.xlsx)" else "Expense / Inventory Sheet → Excel",
-                    onClick = {
-                        onRunCommand(
-                            if (isBn) "একটি সুন্দর মাসিক খরচ ও হিসাবের টেবিল বানিয়ে Microsoft Excel (.xlsx) ফাইল করে দাও।"
-                            else "Create a clean monthly expense table and export it as Microsoft Excel (.xlsx)."
-                        )
-                    }
-                )
-
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = if (isBn) "দ্রুত অ্যাসিস্ট্যান্ট ও ফোন সুবিধা:" else "Quick Assistant & Device Shortcuts:",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.Translate,
-                    title = if (isBn) "বাংলা ↔ ইংরেজি স্মার্ট অনুবাদ" else "Translate Bangla ↔ English",
-                    onClick = {
-                        onPrefillCommand(if (isBn) "সুন্দরভাবে ইংরেজি অনুবাদ করে দাও: " else "Translate naturally to Bengali: ")
-                    }
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.Alarm,
-                    title = if (isBn) "সকাল ৭টার অ্যালার্ম সেট করো" else "Set 7:00 AM Alarm",
-                    onClick = {
-                        onRunCommand(if (isBn) "সকাল ৭টার জন্য একটি অ্যালার্ম সেট করে দাও।" else "Set an alarm for 7:00 AM.")
-                    }
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.Timer,
-                    title = if (isBn) "৫ মিনিটের টাইমার চালু করো" else "Start a 5-Minute Timer",
-                    onClick = {
-                        onRunCommand(if (isBn) "৫ মিনিটের একটি টাইমার চালু করে দাও।" else "Start a 5 minute timer.")
-                    }
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    title = if (isBn) "আজকের সব কল ও মেসেজ সারাংশ বলো" else "Brief Recent Calls & Messages",
-                    onClick = {
-                        onRunCommand(if (isBn) "আজকের সব কল ও মেসেজের সংক্ষিপ্ত বিবরণ বলো।" else "Give me a briefing of today's calls and messages.")
-                    }
-                )
-
-                StudioActionRow(
-                    icon = Icons.Rounded.DeleteSweep,
-                    title = if (isBn) "নতুন চ্যাট শুরু করুন (চ্যাট পরিষ্কার)" else "Start Fresh Chat (Clear History)",
-                    onClick = onClearChat
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (isBn) "বন্ধ করুন" else "Close")
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
-private fun StudioActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    onClick: () -> Unit
+private fun BottomSystemTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        color = containerColor,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
+            .testTag(testTag)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                contentDescription = label,
+                tint = tint,
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
-        }
-    }
-}
-
-@Composable
-private fun ExportFormatPickerDialog(
-    isBn: Boolean,
-    onSelectFormat: (DocumentExportFormat) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.Description,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(if (isBn) "কোন ফাইলে সেভ করবেন?" else "Export Document Format")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioActionRow(
-                    icon = Icons.Rounded.Description,
-                    title = if (isBn) "Microsoft Word (.docx)" else "Microsoft Word (.docx)",
-                    onClick = { onSelectFormat(DocumentExportFormat.WORD) }
-                )
-                StudioActionRow(
-                    icon = Icons.Rounded.TableChart,
-                    title = if (isBn) "Microsoft Excel (.xlsx)" else "Microsoft Excel (.xlsx)",
-                    onClick = { onSelectFormat(DocumentExportFormat.EXCEL) }
-                )
-                StudioActionRow(
-                    icon = Icons.Rounded.PictureAsPdf,
-                    title = if (isBn) "PDF ফাইল (.pdf)" else "PDF Document (.pdf)",
-                    onClick = { onSelectFormat(DocumentExportFormat.PDF) }
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (isBn) "বাতিল" else "Cancel")
-            }
-        }
-    )
-}
-
-@Composable
-private fun FullScreenImageViewerDialog(
-    imagePath: String,
-    isBn: Boolean,
-    onSaveGallery: () -> Unit,
-    onShare: () -> Unit,
-    onReedit: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = imagePath) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { BitmapFactory.decodeFile(imagePath)?.asImageBitmap() }.getOrNull()
-        }
-    }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = Color(0xFF060B14),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isBn) "জুম করে দেখুন (ডাবল ট্যাপ রিসেট)" else "Pinch to zoom (double-tap reset)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                    }
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                }
-                            )
-                        }
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                                scale = nextScale
-                                if (nextScale > 1f) {
-                                    offset += pan
-                                } else {
-                                    offset = Offset.Zero
-                                }
-                            }
-                        }
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp!!,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = offset.x
-                                    translationY = offset.y
-                                }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(onClick = onSaveGallery, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isBn) "সেভ" else "Save")
-                    }
-                    OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isBn) "শেয়ার" else "Share")
-                    }
-                    OutlinedButton(onClick = onReedit, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isBn) "এডিট" else "Edit")
-                    }
-                }
-            }
         }
     }
 }

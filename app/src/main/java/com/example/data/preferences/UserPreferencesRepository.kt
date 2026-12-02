@@ -20,6 +20,7 @@ data class JarvisPreferences(
     val speakReplies: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val alwaysOnBackground: Boolean = true,
+    val announceNotifications: Boolean = true,
     val voiceName: String = "Charon",
     val speechSpeed: Float = 1.0f
 )
@@ -33,6 +34,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SPEAK_REPLIES = booleanPreferencesKey("speak_replies")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
+        val ANNOUNCE_NOTIFICATIONS = booleanPreferencesKey("announce_notifications")
         val VOICE_NAME = stringPreferencesKey("voice_name")
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
     }
@@ -45,6 +47,7 @@ class UserPreferencesRepository(private val context: Context) {
             speakReplies = prefs[Keys.SPEAK_REPLIES] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             alwaysOnBackground = prefs[Keys.ALWAYS_ON_BACKGROUND] ?: true,
+            announceNotifications = prefs[Keys.ANNOUNCE_NOTIFICATIONS] ?: true,
             voiceName = prefs[Keys.VOICE_NAME] ?: "Charon",
             speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f)
         )
@@ -83,6 +86,12 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setAlwaysOnBackground(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.ALWAYS_ON_BACKGROUND] = enabled
+        }
+    }
+
+    suspend fun setAnnounceNotifications(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ANNOUNCE_NOTIFICATIONS] = enabled
         }
     }
 

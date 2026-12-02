@@ -59,6 +59,7 @@ fun ControlsScreen(
     onAskBeforeActingChange: (Boolean) -> Unit,
     onAutoFollowUpChange: (Boolean) -> Unit,
     onSpeakRepliesChange: (Boolean) -> Unit,
+    onAnnounceNotificationsChange: (Boolean) -> Unit,
     onLanguageSelect: (String) -> Unit,
     onVoiceSelect: (String) -> Unit,
     onPreviewVoice: () -> Unit,
@@ -163,6 +164,18 @@ fun ControlsScreen(
                     checked = uiState.preferences.speakReplies,
                     onCheckedChange = onSpeakRepliesChange,
                     testTag = "switch_speak_replies"
+                )
+
+                SettingSwitchRow(
+                    title = if (isBn) "কল ও SMS আসলে/গেলে ভয়েস অ্যালার্ট" else "Notification Mode Voice Alerts",
+                    subtitle = if (isBn) {
+                        "ফোন বা SMS আসলে কিংবা গেলে জার্ভিস সংক্ষেপে মুখে জানিয়ে দেবে।"
+                    } else {
+                        "Briefly announces incoming or outgoing calls and SMS."
+                    },
+                    checked = uiState.preferences.announceNotifications,
+                    onCheckedChange = onAnnounceNotificationsChange,
+                    testTag = "switch_announce_notifications"
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

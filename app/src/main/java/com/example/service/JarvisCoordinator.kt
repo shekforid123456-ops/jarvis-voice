@@ -107,6 +107,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private val _isVoiceConversationActive = MutableStateFlow(false)
     @Volatile
     private var consecutiveSilentTurns = 0
+    @Volatile
+    private var isManualSingleMicTap = false
 
     private val voiceStatusFlow = combine(
         voicePipeline.isListening,
@@ -250,6 +252,24 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 syncWakeAndServiceState(prefs)
             }
         }
+        scope.launch {
+            NotificationLiveBus.events.collect { event ->
+                val prefs = uiState.value.preferences
+                val isBn = prefs.languageCode.startsWith("bn")
+                if (prefs.announceNotifications &&
+                    prefs.speakReplies &&
+                    !_isThinking.value &&
+                    !_isVoiceConversationActive.value &&
+                    !voicePipeline.isListening.value &&
+                    !voicePipeline.isSpeaking.value
+                ) {
+                    val alertText = NotificationClassifier.formatVoiceAnnouncement(event, isBn)
+                    if (!alertText.isNullOrBlank()) {
+                        speakReply(alertText, followUp = false)
+                    }
+                }
+            }
+        }
     }
 
     private fun seedWelcomeIfFirstLaunch() {
@@ -285,8 +305,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     }
 
     fun refreshSystemStates() {
-        _isNotificationAccess.value =
-            JarvisNotificationListenerService.isNotificationListenerEnabled(appContext)
+        val notifEnabled = JarvisNotificationListenerService.isNotificationListenerEnabled(appContext)
+        _isNotificationAccess.value = notifEnabled
+        if (notifEnabled) {
+            JarvisNotificationListenerService.tryRebind(appContext)
+        }
         _hasMicPermission.value = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.RECORD_AUDIO
@@ -457,6 +480,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         }
         _errorMessage.value = null
         _isVoiceConversationActive.value = true
+        isManualSingleMicTap = !continuousTurn
         if (!continuousTurn) {
             consecutiveSilentTurns = 0
         }
@@ -466,6 +490,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             localeTag = locale,
             continuousSession = continuousTurn || _isVoiceConversationActive.value,
             onTextResult = { recognizedText ->
+                isManualSingleMicTap = false
                 consecutiveSilentTurns = 0
                 submitUserInput(recognizedText, fromVoiceWake = true)
             },
@@ -473,12 +498,22 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 submitUserAudio(wavBytes)
             },
             onSilentTimeout = {
-                if (_isVoiceConversationActive.value && consecutiveSilentTurns < 1) {
+                if (_isVoiceConversationActive.value && consecutiveSilentTurns < 2) {
                     consecutiveSilentTurns++
                     startVoiceListening(continuousTurn = true)
                 } else {
+                    val wasManual = isManualSingleMicTap
+                    isManualSingleMicTap = false
                     _isVoiceConversationActive.value = false
                     consecutiveSilentTurns = 0
+                    if (wasManual) {
+                        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+                        _errorMessage.value = if (isBn) {
+                            "স্পষ্ট কথা শোনা যায়নি বস, আরেকটু কাছে বলুন বা নিচে লিখুন।"
+                        } else {
+                            "Didn't hear clearly, Boss. Try speaking a bit closer or type below."
+                        }
+                    }
                     releaseInteractionWakeLock()
                     val prefs = uiState.value.preferences
                     if (prefs.wakeWordEnabled && _hasMicPermission.value) {
@@ -900,17 +935,25 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
                 val transcript = decision.userTranscript.trim()
                 if (transcript.isBlank()) {
-                    if (consecutiveSilentTurns < 1) {
+                    if (!isManualSingleMicTap && consecutiveSilentTurns < 2) {
                         consecutiveSilentTurns++
                         resumeListeningQuietly = true
                     } else {
+                        val isBn = prefs.languageCode.startsWith("bn")
                         _isVoiceConversationActive.value = false
                         consecutiveSilentTurns = 0
+                        isManualSingleMicTap = false
+                        _errorMessage.value = if (isBn) {
+                            "কথা স্পষ্ট বোঝা যায়নি বস, আরেকবার বলুন বা নিচে লিখুন।"
+                        } else {
+                            "Didn't catch speech clearly. Try again or type below."
+                        }
                         endQuietlyToWake = true
                     }
                     return@launch
                 }
 
+                isManualSingleMicTap = false
                 consecutiveSilentTurns = 0
                 val transcriptLog = when (payload) {
                     is AttachedDocumentPayload.Image ->
@@ -1053,10 +1096,16 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
             JarvisIntentType.PROPOSE_ACTION -> {
                 if (decision.actionType != DeviceActionType.NONE) {
+                    val resolvedParam = resolveMessagingActionParam(
+                        actionType = decision.actionType,
+                        rawParam = decision.actionParam,
+                        recentInbox = recentInbox,
+                        recentHistory = recentHistory
+                    )
                     _pendingConfirmation.value = PendingConfirmationContext(
                         description = decision.actionSummary.ifBlank { decision.actionType.name },
                         actionType = decision.actionType,
-                        actionParam = decision.actionParam
+                        actionParam = resolvedParam
                     )
                     tagLabel = tagLabel ?: "CONFIRM ACTION"
                     shouldListenFollowUp = true
@@ -1070,7 +1119,13 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 } else {
                     pending?.actionType ?: DeviceActionType.NONE
                 }
-                val paramToRun = decision.actionParam.ifBlank { pending?.actionParam.orEmpty() }
+                val rawParam = decision.actionParam.ifBlank { pending?.actionParam.orEmpty() }
+                val paramToRun = resolveMessagingActionParam(
+                    actionType = typeToRun,
+                    rawParam = rawParam,
+                    recentInbox = recentInbox,
+                    recentHistory = recentHistory
+                )
                 _pendingConfirmation.value = null
 
                 if (typeToRun != DeviceActionType.NONE) {
@@ -1096,7 +1151,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                             finalReply = result.message
                         }
                     }
-                    if (result.success && decision.targetItemIds.isNotEmpty() && (
+                    if (result.success && (
                             typeToRun == DeviceActionType.REPLY_TO_NOTIFICATION ||
                                 typeToRun == DeviceActionType.SEND_WHATSAPP_MESSAGE ||
                                 typeToRun == DeviceActionType.SEND_MESSENGER_MESSAGE ||
@@ -1104,7 +1159,34 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                                 typeToRun == DeviceActionType.COMPOSE_SMS
                             )
                     ) {
-                        inboxRepository.markAsRead(decision.targetItemIds)
+                        if (decision.targetItemIds.isNotEmpty()) {
+                            inboxRepository.markAsRead(decision.targetItemIds)
+                        }
+                        val sentDirect = result.message.contains("সরাসরি") ||
+                            result.message.contains("automatically", ignoreCase = true) ||
+                            result.message.contains("নিজে থেকেই")
+                        if (sentDirect) {
+                            val isSmsOut = typeToRun == DeviceActionType.COMPOSE_SMS ||
+                                paramToRun.lowercase(java.util.Locale.ROOT).startsWith("sms|")
+                            val outTag = if (isSmsOut) {
+                                NotificationClassifier.TAG_SMS_OUTGOING
+                            } else {
+                                NotificationClassifier.TAG_MSG_OUTGOING
+                            }
+                            val replyParts = paramToRun.split("|")
+                            val recipientLabel = replyParts.getOrNull(if (replyParts.size >= 3) 1 else 0)
+                                ?.trim()?.ifBlank { "Contact" } ?: "Contact"
+                            val bodyOut = replyParts.lastOrNull()?.trim().orEmpty()
+                            inboxRepository.recordNotificationEvent(
+                                type = if (isSmsOut) EventType.SMS else EventType.MESSAGE,
+                                senderName = recipientLabel,
+                                appLabel = if (isSmsOut) "Messages" else "Jarvis Auto-Reply",
+                                packageName = appContext.packageName,
+                                messageBody = NotificationClassifier.prependTag(outTag, bodyOut.ifBlank { result.message }),
+                                isRead = true,
+                                emitLive = false
+                            )
+                        }
                     }
                     tagLabel = tagLabel ?: if (result.success) "EXECUTED" else "ACTION FAILED"
                 }
@@ -1139,24 +1221,62 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                             "Editing document image…"
                         }
                         val editInstruction = decision.actionParam.ifBlank { decision.spokenReply }
-                        val editedBmp = aiService.editDocumentImage(sourceBmp, editInstruction, prefs.languageCode)
-                        val savedPath = withContext(Dispatchers.IO) {
-                            DocumentExportHelper.saveEditedImageToInternal(appContext, editedBmp)
-                        }
-                        runCatching { editedBmp.recycle() }
-                        assistantImagePath = savedPath
-                        tagLabel = "EDITED PAPER"
-                        finalReply = if (decision.spokenReply.isNotBlank()) {
-                            decision.spokenReply
-                        } else if (isBn) {
-                            "বস, আপনার নির্দেশনা অনুযায়ী কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিটি ঠিক করে দিয়েছি। নিচ থেকে গ্যালারিতে সেভ, শেয়ার বা Word/PDF বানাতে পারবেন।"
-                        } else {
-                            "Done Boss! Your document image has been edited. You can save, share, or export it to Word/PDF below."
-                        }
-                        followUpOverrides = if (isBn) {
-                            listOf("PDF ফাইল বানাও", "Word ফাইল বানাও")
-                        } else {
-                            listOf("Export as PDF", "Export as Word")
+                        try {
+                            val editedBmp = aiService.editDocumentImage(sourceBmp, editInstruction, prefs.languageCode)
+                            val savedPath = withContext(Dispatchers.IO) {
+                                DocumentExportHelper.saveEditedImageToInternal(appContext, editedBmp)
+                            }
+                            runCatching { editedBmp.recycle() }
+                            assistantImagePath = savedPath
+                            tagLabel = "EDITED PAPER"
+                            finalReply = if (decision.spokenReply.isNotBlank()) {
+                                decision.spokenReply
+                            } else if (isBn) {
+                                "বস, আপনার নির্দেশনা অনুযায়ী কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিটি ঠিক করে দিয়েছি। নিচ থেকে গ্যালারিতে সেভ, শেয়ার বা Word/PDF বানাতে পারবেন।"
+                            } else {
+                                "Done Boss! Your document image has been edited. You can save, share, or export it to Word/PDF below."
+                            }
+                            followUpOverrides = if (isBn) {
+                                listOf("PDF ফাইল বানাও", "Word ফাইল বানাও")
+                            } else {
+                                listOf("Export as PDF", "Export as Word")
+                            }
+                        } catch (editErr: Exception) {
+                            val errLow = (editErr.message.orEmpty() + (editErr.cause?.message.orEmpty())).lowercase(java.util.Locale.US)
+                            val isQuotaFallback = errLow.contains("কোটা") || errLow.contains("quota") || errLow.contains("blaze")
+                            if (isQuotaFallback) {
+                                _statusDetailText.value = if (isBn) {
+                                    "সংশোধিত editable Word (.docx) তৈরি হচ্ছে…"
+                                } else {
+                                    "Preparing corrected Word (.docx) document…"
+                                }
+                                val imgPayload = AttachedDocumentPayload.Image(sourceBmp, "Edited_Document.png")
+                                val converted = aiService.convertAttachmentToDocument(
+                                    payload = imgPayload,
+                                    targetFormat = DocumentExportFormat.WORD,
+                                    preferredLanguage = prefs.languageCode
+                                )
+                                val exported = withContext(Dispatchers.IO) {
+                                    DocumentExportHelper.exportDocument(
+                                        context = appContext,
+                                        format = DocumentExportFormat.WORD,
+                                        title = converted.title,
+                                        bodyText = converted.bodyText,
+                                        tableRows = converted.tableRows,
+                                        imagePath = null,
+                                        designOptions = converted.designOptions
+                                    )
+                                }
+                                _lastExportedFile.value = exported
+                                tagLabel = "WORD READY"
+                                finalReply = if (isBn) {
+                                    "বস, সরাসরি ছবির পিক্সেল এডিট সার্ভিসের ফ্রি কোটা পূর্ণ থাকায়, আমি সম্পূর্ণ কাগজটি ওয়ার্ড বাই ওয়ার্ড ও ডিজাইন ব্যাকগ্রাউন্ডসহ editable Word (.docx) ফাইল (${exported.fileName}) তৈরি করে দিয়েছি।"
+                                } else {
+                                    "Boss, since the image pixel-edit free quota is exhausted, I extracted your document word-for-word with full design into an editable Word (.docx) file (${exported.fileName})."
+                                }
+                            } else {
+                                throw editErr
+                            }
                         }
                     }
                 } finally {
@@ -1193,7 +1313,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     else -> decision.spokenReply
                 }
 
-                val embedImagePath = if (format != DocumentExportFormat.EXCEL) {
+                val embedImagePath = if (format == DocumentExportFormat.PDF) {
                     attachedImagePath ?: findLatestImageMessagePath()
                 } else null
 
@@ -1297,6 +1417,95 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             .asReversed()
             .firstOrNull { !it.imagePath.isNullOrBlank() && File(it.imagePath).exists() }
             ?.imagePath
+    }
+
+    private fun resolveMessagingActionParam(
+        actionType: DeviceActionType,
+        rawParam: String,
+        recentInbox: List<InboxEventEntity>,
+        recentHistory: List<ConversationTurn>
+    ): String {
+        val messagingTypes = setOf(
+            DeviceActionType.COMPOSE_SMS,
+            DeviceActionType.SEND_WHATSAPP_MESSAGE,
+            DeviceActionType.SEND_MESSENGER_MESSAGE,
+            DeviceActionType.SEND_IMO_MESSAGE,
+            DeviceActionType.REPLY_TO_NOTIFICATION
+        )
+        if (actionType !in messagingTypes) return rawParam
+
+        val isThreePart = actionType == DeviceActionType.REPLY_TO_NOTIFICATION
+        val parts = rawParam.split("|", limit = if (isThreePart) 3 else 2)
+        val platform = if (isThreePart && parts.size == 3) parts[0].trim() else ""
+        val recipient = when {
+            isThreePart && parts.size == 3 -> parts[1].trim()
+            isThreePart && parts.size == 2 -> parts[0].trim()
+            !isThreePart -> parts.getOrNull(0)?.trim().orEmpty()
+            else -> ""
+        }
+        val body = parts.lastOrNull()?.trim().orEmpty()
+
+        val placeholders = setOf(
+            "", "মেসেজটা", "মেসেজটি", "এসএমএসটা", "এসএমএসটি", "এই মেসেজটা", "পুরো মেসেজটা",
+            "সম্পূর্ণ মেসেজটা", "পুরো এসএমএসটা", "সম্পূর্ণ এসএমএসটা", "কথাটা", "লেখাটা",
+            "message", "sms", "this message", "that message", "the message", "full message"
+        )
+        val normalizedBodyLow = body.lowercase(java.util.Locale.ROOT).trim()
+        val needsLookup = normalizedBodyLow in placeholders ||
+            (body.length <= 14 && (normalizedBodyLow.contains("মেসেজ") || normalizedBodyLow.contains("এসএমএস")))
+
+        val resolvedBody = if (!needsLookup) {
+            body
+        } else {
+            val genericStubs = setOf(
+                "নতুন sms এসেছে", "নতুন মেসেজ এসেছে", "sms পাঠানো হয়েছে",
+                "মেসেজ পাঠানো হয়েছে", "ইনকামিং কল আসছে", "মিসড কল"
+            )
+            val bestInboxEvent = recentInbox
+                .filter { ev ->
+                    (ev.eventType == EventType.SMS || ev.eventType == EventType.MESSAGE) &&
+                        !NotificationClassifier.parseDirection(ev).let { it == NotificationDirection.OUTGOING }
+                }
+                .firstOrNull { ev ->
+                    val stripped = NotificationClassifier.stripTag(ev.messageBody)
+                    stripped.length >= 4 && stripped.lowercase(java.util.Locale.ROOT) !in genericStubs
+                }
+            val bestInboxBody = bestInboxEvent?.let { NotificationClassifier.stripTag(it.messageBody) }.orEmpty()
+
+            val bestHistoryTurn = recentHistory
+                .asReversed()
+                .firstOrNull { turn ->
+                    !turn.isUser &&
+                        turn.text.length >= 18 &&
+                        !turn.text.startsWith("আসসালামু আলাইকুম বস") &&
+                        !turn.text.startsWith("Assalamu Alaikum Boss") &&
+                        !turn.text.contains("SMS লেখার স্ক্রিন") &&
+                        !turn.text.contains("আমি কীভাবে আপনাকে সাহায্য করতে পারি")
+                }
+
+            when {
+                bestInboxEvent != null && bestHistoryTurn != null -> {
+                    if (bestInboxEvent.timestamp >= bestHistoryTurn.timestamp) bestInboxBody else bestHistoryTurn.text
+                }
+                bestInboxBody.isNotBlank() -> bestInboxBody
+                bestHistoryTurn != null -> bestHistoryTurn.text
+                else -> body
+            }
+        }
+
+        val resolvedRecipient = if (recipient.isBlank() && !isThreePart) {
+            recentInbox.firstOrNull {
+                it.eventType == EventType.SMS || it.eventType == EventType.MESSAGE
+            }?.senderName.orEmpty()
+        } else {
+            recipient
+        }
+
+        return if (isThreePart) {
+            "$platform|$resolvedRecipient|$resolvedBody"
+        } else {
+            "$resolvedRecipient|$resolvedBody"
+        }
     }
 
     private fun handleProcessingTimeout(e: TimeoutCancellationException) {
@@ -1435,6 +1644,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         scope.launch { preferencesRepository.setSpeakReplies(enabled) }
     }
 
+    fun setAnnounceNotifications(enabled: Boolean) {
+        scope.launch { preferencesRepository.setAnnounceNotifications(enabled) }
+    }
+
     fun setVoiceName(voiceName: String) {
         val prefs = uiState.value.preferences
         val changed = prefs.voiceName != voiceName
@@ -1549,7 +1762,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         title = title,
                         bodyText = text,
                         tableRows = tableRows,
-                        imagePath = if (format == DocumentExportFormat.EXCEL) null else imagePath
+                        imagePath = if (format == DocumentExportFormat.PDF) imagePath else null
                     )
                 }
                 _lastExportedFile.value = result
@@ -1633,26 +1846,29 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     imagePath = savedImagePath
                 )
 
-                val (title, bodyText, aiRows) = aiService.convertAttachmentToDocument(
+                val converted = aiService.convertAttachmentToDocument(
                     payload = payload,
                     targetFormat = format,
                     preferredLanguage = prefs.languageCode
                 )
 
                 val tableRows = if (format == DocumentExportFormat.EXCEL) {
-                    aiRows.ifEmpty { DocumentExportHelper.parseTextToRows(title, bodyText) }
+                    converted.tableRows.ifEmpty {
+                        DocumentExportHelper.parseTextToRows(converted.title, converted.bodyText)
+                    }
                 } else {
-                    emptyList()
+                    converted.tableRows
                 }
 
                 val exported = withContext(Dispatchers.IO) {
                     DocumentExportHelper.exportDocument(
                         context = appContext,
                         format = format,
-                        title = title,
-                        bodyText = bodyText,
+                        title = converted.title,
+                        bodyText = converted.bodyText,
                         tableRows = tableRows,
-                        imagePath = savedImagePath
+                        imagePath = if (format == DocumentExportFormat.PDF) savedImagePath else null,
+                        designOptions = converted.designOptions
                     )
                 }
                 _lastExportedFile.value = exported

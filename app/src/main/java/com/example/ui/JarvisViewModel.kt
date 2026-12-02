@@ -84,6 +84,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSpeakReplies(enabled: Boolean) = coordinator.setSpeakReplies(enabled)
 
+    fun setAnnounceNotifications(enabled: Boolean) = coordinator.setAnnounceNotifications(enabled)
+
     fun setVoiceName(voiceName: String) = coordinator.setVoiceName(voiceName)
 
     fun toggleVoiceGenderQuick() = coordinator.toggleVoiceGenderQuick()
