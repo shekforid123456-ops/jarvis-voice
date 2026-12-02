@@ -1294,7 +1294,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     "EXCEL", "XLSX", "XLS" -> DocumentExportFormat.EXCEL
                     else -> DocumentExportFormat.PDF
                 }
-                val docTitle = parts.getOrNull(1)?.trim().orEmpty().ifBlank {
+                var docTitle = parts.getOrNull(1)?.trim().orEmpty().ifBlank {
                     decision.actionSummary.ifBlank { "Jarvis Document" }
                 }
                 _isEditingDocument.value = true
@@ -1306,24 +1306,69 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
                 val recentChat = memoryRepository.getRecentChatHistory(12)
                 val fallbackContent = recentChat.lastOrNull { !it.isUser && it.text.length > 40 }?.text.orEmpty()
-                val contentToExport = when {
-                    decision.spokenReply.length >= 45 || decision.spokenReply.contains("\n") || decision.spokenReply.contains("|") ->
-                        decision.spokenReply
-                    fallbackContent.isNotBlank() -> fallbackContent
-                    else -> decision.spokenReply
+                val rawReplyLooksShortStub = decision.spokenReply.length < 95 &&
+                    !decision.spokenReply.contains("\n") &&
+                    !decision.spokenReply.contains("|")
+
+                var tempDecodedRecentBmp: Bitmap? = null
+                val convertedFromAttachment = try {
+                    val effectivePayload: AttachedDocumentPayload? = attachedPayload
+                        ?: attachedBitmap?.let { AttachedDocumentPayload.Image(it, "Attached_Paper.png") }
+                        ?: if (rawReplyLooksShortStub) {
+                            findLatestImageMessagePath()?.let { latestPath ->
+                                withContext(Dispatchers.IO) { BitmapFactory.decodeFile(latestPath) }?.let { decoded ->
+                                    tempDecodedRecentBmp = decoded
+                                    AttachedDocumentPayload.Image(decoded, "Recent_Document.png")
+                                }
+                            }
+                        } else null
+
+                    if (effectivePayload != null) {
+                        aiService.convertAttachmentToDocument(
+                            payload = effectivePayload,
+                            targetFormat = format,
+                            preferredLanguage = prefs.languageCode
+                        )
+                    } else null
+                } finally {
+                    runCatching { tempDecodedRecentBmp?.recycle() }
+                }
+
+                val contentToExport: String
+                val designOptions: com.example.actions.DocxDesignOptions
+                val tableRows: List<List<String>>
+
+                if (convertedFromAttachment != null) {
+                    docTitle = convertedFromAttachment.title.ifBlank { docTitle }
+                    contentToExport = convertedFromAttachment.bodyText
+                    designOptions = convertedFromAttachment.designOptions
+                    tableRows = if (format == DocumentExportFormat.EXCEL) {
+                        convertedFromAttachment.tableRows.ifEmpty {
+                            DocumentExportHelper.parseTextToRows(docTitle, contentToExport)
+                        }
+                    } else {
+                        convertedFromAttachment.tableRows
+                    }
+                } else {
+                    contentToExport = when {
+                        decision.spokenReply.length >= 45 || decision.spokenReply.contains("\n") || decision.spokenReply.contains("|") ->
+                            decision.spokenReply
+                        fallbackContent.isNotBlank() -> fallbackContent
+                        else -> decision.spokenReply
+                    }
+                    designOptions = com.example.actions.DocxDesignOptions()
+                    tableRows = if (format == DocumentExportFormat.EXCEL) {
+                        val (_, aiRows) = aiService.extractExcelTable(contentToExport, attachedBitmap, attachedPayload)
+                        if (aiRows.isNotEmpty()) aiRows
+                        else DocumentExportHelper.parseTextToRows(docTitle, contentToExport)
+                    } else {
+                        emptyList()
+                    }
                 }
 
                 val embedImagePath = if (format == DocumentExportFormat.PDF) {
                     attachedImagePath ?: findLatestImageMessagePath()
                 } else null
-
-                val tableRows: List<List<String>> = if (format == DocumentExportFormat.EXCEL) {
-                    val (_, aiRows) = aiService.extractExcelTable(contentToExport, attachedBitmap, attachedPayload)
-                    if (aiRows.isNotEmpty()) aiRows
-                    else DocumentExportHelper.parseTextToRows(docTitle, contentToExport)
-                } else {
-                    emptyList()
-                }
 
                 val exported = withContext(Dispatchers.IO) {
                     DocumentExportHelper.exportDocument(
@@ -1332,7 +1377,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         title = docTitle,
                         bodyText = contentToExport,
                         tableRows = tableRows,
-                        imagePath = embedImagePath
+                        imagePath = embedImagePath,
+                        designOptions = designOptions
                     )
                 }
                 _lastExportedFile.value = exported

@@ -363,12 +363,24 @@ object DocumentExportHelper {
         if (!file.exists()) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
+            val pm = context.packageManager
+            val specificIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
+            if (pm.queryIntentActivities(specificIntent, 0).isNotEmpty()) {
+                context.startActivity(Intent.createChooser(specificIntent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            }
+            val genericIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (pm.queryIntentActivities(genericIntent, 0).isNotEmpty()) {
+                context.startActivity(Intent.createChooser(genericIntent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            }
+            false
         }.getOrDefault(false)
     }
 
@@ -520,7 +532,7 @@ object DocumentExportHelper {
             val contentTypes = buildString {
                 append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
                 append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
-                append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>""")
+                append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
                 append("""<Default Extension="xml" ContentType="application/xml"/>""")
                 if (hasImage) {
                     append("""<Default Extension="png" ContentType="image/png"/>""")
@@ -528,54 +540,90 @@ object DocumentExportHelper {
                 append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.main+xml"/>""")
                 append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
                 append("""<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>""")
+                append("""<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>""")
+                append("""<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>""")
+                append("""<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>""")
                 append("""</Types>""")
             }
             writeZipEntry(zip, "[Content_Types].xml", contentTypes.toByteArray(Charsets.UTF_8))
 
-            val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-                |<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-                |<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-                |</Relationships>""".trimMargin()
+            val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""" +
+                """<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>""" +
+                """<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>""" +
+                """<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>""" +
+                """</Relationships>"""
             writeZipEntry(zip, "_rels/.rels", rootRels.toByteArray(Charsets.UTF_8))
+
+            val isoTimestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+            val corePropsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">""" +
+                """<dc:title>${escapeXml(title.trim().ifBlank { "Document" })}</dc:title>""" +
+                """<dc:creator>Jarvis Voice</dc:creator>""" +
+                """<cp:lastModifiedBy>Jarvis Voice</cp:lastModifiedBy>""" +
+                """<dcterms:created xsi:type="dcterms:W3CDTF">$isoTimestamp</dcterms:created>""" +
+                """<dcterms:modified xsi:type="dcterms:W3CDTF">$isoTimestamp</dcterms:modified>""" +
+                """</cp:coreProperties>"""
+            writeZipEntry(zip, "docProps/core.xml", corePropsXml.toByteArray(Charsets.UTF_8))
+
+            val appPropsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">""" +
+                """<Application>Jarvis Voice</Application>""" +
+                """</Properties>"""
+            writeZipEntry(zip, "docProps/app.xml", appPropsXml.toByteArray(Charsets.UTF_8))
 
             val docRels = buildString {
                 append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
                 append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
                 append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
-                append("""<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>""")
+                append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>""")
+                append("""<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>""")
                 if (hasImage) {
-                    append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>""")
+                    append("""<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>""")
                 }
                 append("""</Relationships>""")
             }
             writeZipEntry(zip, "word/_rels/document.xml.rels", docRels.toByteArray(Charsets.UTF_8))
 
-            val settingsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-                |<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                |<w:displayBackgroundShape/>
-                |<w:defaultTabStop w:val="720"/>
-                |</w:settings>""".trimMargin()
+            val settingsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""" +
+                """<w:displayBackgroundShape/>""" +
+                """<w:defaultTabStop w:val="720"/>""" +
+                """</w:settings>"""
             writeZipEntry(zip, "word/settings.xml", settingsXml.toByteArray(Charsets.UTF_8))
 
             val escapedFont = escapeXml(design.fontFamily)
+            val fontTableXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""" +
+                """<w:font w:name="$escapedFont"><w:charset w:val="00"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>""" +
+                """<w:font w:name="Noto Sans Bengali"><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font>""" +
+                """</w:fonts>"""
+            writeZipEntry(zip, "word/fontTable.xml", fontTableXml.toByteArray(Charsets.UTF_8))
+
             val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
             val bodyItalicXml = if (design.bodyItalic) "<w:i/><w:iCs/>" else ""
 
-            val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-                |<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                |<w:style w:type="paragraph" w:default="1" w:styleId="Normal">
-                |<w:name w:val="Normal"/>
-                |<w:rPr>$rFontsXml<w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="1E293B"/></w:rPr>
-                |</w:style>
-                |<w:style w:type="paragraph" w:styleId="Title">
-                |<w:name w:val="Title"/>
-                |<w:rPr>$rFontsXml<w:b/><w:sz w:val="30"/><w:szCs w:val="30"/><w:color w:val="${design.accentHex}"/></w:rPr>
-                |</w:style>
-                |<w:style w:type="paragraph" w:styleId="Heading2">
-                |<w:name w:val="heading 2"/>
-                |<w:rPr>$rFontsXml<w:b/><w:sz w:val="25"/><w:szCs w:val="25"/><w:color w:val="${design.accentHex}"/></w:rPr>
-                |</w:style>
-                |</w:styles>""".trimMargin()
+            val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                """<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""" +
+                """<w:docDefaults><w:rPrDefault><w:rPr>$rFontsXml<w:color w:val="1E293B"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="100" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>""" +
+                """<w:style w:type="paragraph" w:default="1" w:styleId="Normal">""" +
+                """<w:name w:val="Normal"/>""" +
+                """<w:qFormat/>""" +
+                """<w:rPr>$rFontsXml<w:color w:val="1E293B"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>""" +
+                """</w:style>""" +
+                """<w:style w:type="paragraph" w:styleId="Title">""" +
+                """<w:name w:val="Title"/>""" +
+                """<w:basedOn w:val="Normal"/>""" +
+                """<w:qFormat/>""" +
+                """<w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr>""" +
+                """</w:style>""" +
+                """<w:style w:type="paragraph" w:styleId="Heading2">""" +
+                """<w:name w:val="heading 2"/>""" +
+                """<w:basedOn w:val="Normal"/>""" +
+                """<w:qFormat/>""" +
+                """<w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/><w:sz w:val="25"/><w:szCs w:val="25"/></w:rPr>""" +
+                """</w:style>""" +
+                """</w:styles>"""
             writeZipEntry(zip, "word/styles.xml", stylesXml.toByteArray(Charsets.UTF_8))
 
             if (hasImage && pngImageBytes != null) {
@@ -618,8 +666,8 @@ object DocumentExportHelper {
                         |<wp:docPr id="1" name="Document Image"/>
                         |<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
                         |<pic:pic>
-                        |<pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr>
-                        |<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                        |<pic:nvPicPr><pic:cNvPr id="1" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr>
+                        |<pic:blipFill><a:blip r:embed="rId4"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
                         |<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$emuW" cy="$emuH"/></a:xfrm>
                         |<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
                         |</pic:pic></a:graphicData></a:graphic>
@@ -679,13 +727,13 @@ object DocumentExportHelper {
                         }
                         trimmed.startsWith("[CENTER]") -> {
                             val headerText = trimmed.removePrefix("[CENTER]").trim()
-                            append("""<w:p><w:pPr><w:jc w:val="center"/>$pShd<w:spacing w:before="60" w:after="80"/></w:pPr>""")
-                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="26"/><w:szCs w:val="26"/><w:color w:val="${design.accentHex}"/></w:rPr>""")
+                            append("""<w:p><w:pPr>$pShd<w:spacing w:before="60" w:after="80"/><w:jc w:val="center"/></w:pPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>""")
                             append("""<w:t xml:space="preserve">${escapeXml(headerText)}</w:t></w:r></w:p>""")
                         }
                         trimmed.startsWith("[RIGHT]") -> {
                             val rightText = trimmed.removePrefix("[RIGHT]").trim()
-                            append("""<w:p><w:pPr><w:jc w:val="right"/>$pShd<w:spacing w:before="80" w:after="60"/></w:pPr>""")
+                            append("""<w:p><w:pPr>$pShd<w:spacing w:before="80" w:after="60"/><w:jc w:val="right"/></w:pPr>""")
                             append("""<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="1E293B"/></w:rPr>""")
                             append("""<w:t xml:space="preserve">${escapeXml(rightText)}</w:t></w:r></w:p>""")
                         }
@@ -698,7 +746,7 @@ object DocumentExportHelper {
                         trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
                             val headingText = trimmed.removePrefix("## ").removePrefix("# ").trim()
                             append("""<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="3" w:color="${design.accentHex}"/></w:pBdr>$pShd<w:spacing w:before="140" w:after="80"/></w:pPr>""")
-                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="25"/><w:szCs w:val="25"/><w:color w:val="${design.accentHex}"/></w:rPr>""")
+                            append("""<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/><w:sz w:val="25"/><w:szCs w:val="25"/></w:rPr>""")
                             append("""<w:t xml:space="preserve">${escapeXml(headingText)}</w:t></w:r></w:p>""")
                         }
                         trimmed == "---" || trimmed == "===" -> {
@@ -740,7 +788,7 @@ object DocumentExportHelper {
                     |</w:pgBorders>""".trimMargin().replace("\n", "")
                 } else ""
 
-                append("""<w:sectPr>$pageBorderXml<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>""")
+                append("""<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>$pageBorderXml</w:sectPr>""")
                 append("""</w:body></w:document>""")
             }
             writeZipEntry(zip, "word/document.xml", documentXml.toByteArray(Charsets.UTF_8))
@@ -760,16 +808,17 @@ object DocumentExportHelper {
             |<w:tblW w:w="9740" w:type="dxa"/>
             |<w:tblBorders>
             |<w:top w:val="single" w:sz="16" w:space="0" w:color="${design.accentHex}"/>
-            |<w:bottom w:val="single" w:sz="12" w:space="0" w:color="${design.accentHex}"/>
             |<w:left w:val="single" w:sz="6" w:space="0" w:color="${design.accentHex}"/>
+            |<w:bottom w:val="single" w:sz="12" w:space="0" w:color="${design.accentHex}"/>
             |<w:right w:val="single" w:sz="6" w:space="0" w:color="${design.accentHex}"/>
             |</w:tblBorders></w:tblPr>
+            |<w:tblGrid><w:gridCol w:w="9740"/></w:tblGrid>
             |<w:tr><w:tc><w:tcPr><w:tcW w:w="9740" w:type="dxa"/>
             |<w:shd w:val="clear" w:color="auto" w:fill="${design.bannerFillHex}"/>
-            |<w:tcMar><w:top w:w="130" w:type="dxa"/><w:bottom w:w="130" w:type="dxa"/><w:left w:w="180" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>
+            |<w:tcMar><w:top w:w="130" w:type="dxa"/><w:left w:w="180" w:type="dxa"/><w:bottom w:w="130" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>
             |</w:tcPr>
-            |<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="20" w:after="20"/></w:pPr>
-            |<w:r><w:rPr>$rFontsXml<w:b/><w:sz w:val="28"/><w:szCs w:val="28"/><w:color w:val="${design.accentHex}"/></w:rPr>
+            |<w:p><w:pPr><w:spacing w:before="20" w:after="20"/><w:jc w:val="center"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr>
             |<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>
             |</w:tc></w:tr></w:tbl>
             |<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/><w:spacing w:after="80"/></w:pPr></w:p>""".trimMargin().replace("\n", "")
@@ -790,14 +839,15 @@ object DocumentExportHelper {
             |<w:tblBorders>
             |<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
             |</w:tblBorders></w:tblPr>
+            |<w:tblGrid><w:gridCol w:w="4870"/><w:gridCol w:w="4870"/></w:tblGrid>
             |<w:tr>
             |<w:tc><w:tcPr><w:tcW w:w="4870" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/></w:tcPr>
-            |<w:p><w:pPr><w:jc w:val="left"/><w:spacing w:before="30" w:after="40"/></w:pPr>
-            |<w:r><w:rPr>$rFontsXml<w:sz w:val="20"/><w:szCs w:val="20"/><w:color w:val="1E293B"/></w:rPr>
+            |<w:p><w:pPr><w:spacing w:before="30" w:after="40"/><w:jc w:val="left"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:color w:val="1E293B"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>
             |<w:t xml:space="preserve">${escapeXml(leftText)}</w:t></w:r></w:p></w:tc>
             |<w:tc><w:tcPr><w:tcW w:w="4870" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/></w:tcPr>
-            |<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:before="30" w:after="40"/></w:pPr>
-            |<w:r><w:rPr>$rFontsXml<w:sz w:val="20"/><w:szCs w:val="20"/><w:color w:val="1E293B"/></w:rPr>
+            |<w:p><w:pPr><w:spacing w:before="30" w:after="40"/><w:jc w:val="right"/></w:pPr>
+            |<w:r><w:rPr>$rFontsXml<w:color w:val="1E293B"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>
             |<w:t xml:space="preserve">${escapeXml(rightText)}</w:t></w:r></w:p></w:tc>
             |</w:tr></w:tbl>""".trimMargin().replace("\n", "")
         )
@@ -825,13 +875,18 @@ object DocumentExportHelper {
             |<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>
             |</w:tblBorders></w:tblPr>""".trimMargin().replace("\n", "")
         )
+        sb.append("<w:tblGrid>")
+        repeat(colCount) {
+            sb.append("""<w:gridCol w:w="$colWidthTwips"/>""")
+        }
+        sb.append("</w:tblGrid>")
         rows.forEachIndexed { rowIdx, rawRow ->
             sb.append("<w:tr>")
             for (c in 0 until colCount) {
                 val cellText = rawRow.getOrNull(c)?.trim().orEmpty()
                 val cellFill = if (rowIdx == 0) design.bannerFillHex else design.pageBgHex
                 sb.append("""<w:tc><w:tcPr><w:tcW w:w="$colWidthTwips" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="$cellFill"/>""")
-                sb.append("""<w:tcMar><w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar>""")
+                sb.append("""<w:tcMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar>""")
                 sb.append("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"30\" w:after=\"30\"/></w:pPr><w:r>")
                 if (rowIdx == 0) sb.append("""<w:rPr>$rFontsXml<w:b/><w:color w:val="${design.accentHex}"/></w:rPr>""")
                 else sb.append("""<w:rPr>$rFontsXml<w:color w:val="0F172A"/></w:rPr>""")

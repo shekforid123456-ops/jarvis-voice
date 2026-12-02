@@ -31,10 +31,23 @@ class DocumentExportHelperTest {
 
         assertTrue(entries.containsKey("[Content_Types].xml"))
         assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("docProps/core.xml"))
+        assertTrue(entries.containsKey("docProps/app.xml"))
         assertTrue(entries.containsKey("word/document.xml"))
         assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
         assertTrue(entries.containsKey("word/styles.xml"))
+        assertTrue(entries.containsKey("word/settings.xml"))
+        assertTrue(entries.containsKey("word/fontTable.xml"))
         assertTrue(entries.containsKey("word/media/image1.png"))
+
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder()
+        entries.filterKeys { it.endsWith(".xml") || it.endsWith(".rels") }.forEach { (name, bytes) ->
+            dbf.parse(ByteArrayInputStream(bytes)).also { parsed ->
+                assertTrue("Expected root element in $name", parsed.documentElement != null)
+            }
+        }
 
         val documentXml = entries.getValue("word/document.xml").toString(Charsets.UTF_8)
         assertTrue(documentXml.contains("অফিসিয়াল ছুটির আবেদনপত্র"))
@@ -42,6 +55,7 @@ class DocumentExportHelperTest {
         assertTrue(documentXml.contains("&amp;"))
         assertTrue(documentXml.contains("&lt;Boss&gt;"))
         assertTrue(documentXml.contains("w:drawing"))
+        assertTrue(documentXml.contains("""r:embed="rId4""""))
     }
 
     @Test
@@ -117,7 +131,7 @@ class DocumentExportHelperTest {
     }
 
     @Test
-    fun buildDocxBytes_appliesDesignBackgroundBordersCustomFontItalicAndNativeTable() {
+    fun buildDocxBytes_appliesDesignBackgroundBordersCustomFontItalicAndStrictOoxmlOrder() {
         val design = com.example.actions.DocxDesignOptions.forDocumentTheme(
             theme = "CERTIFICATE",
             bgHex = "FCF7EA",
@@ -153,11 +167,24 @@ class DocumentExportHelperTest {
         }
 
         assertTrue(entries.containsKey("word/settings.xml"))
+        assertTrue(entries.containsKey("word/fontTable.xml"))
+        assertTrue(entries.containsKey("docProps/core.xml"))
+        assertTrue(entries.containsKey("docProps/app.xml"))
+
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder()
+        entries.filterKeys { it.endsWith(".xml") || it.endsWith(".rels") }.forEach { (_, bytes) ->
+            assertTrue(dbf.parse(ByteArrayInputStream(bytes)).documentElement != null)
+        }
+
         val settingsXml = entries.getValue("word/settings.xml").toString(Charsets.UTF_8)
         assertTrue(settingsXml.contains("w:displayBackgroundShape"))
 
         val stylesXml = entries.getValue("word/styles.xml").toString(Charsets.UTF_8)
         assertTrue(stylesXml.contains("Georgia"))
+        assertTrue(stylesXml.contains("w:docDefaults"))
+        assertTrue(stylesXml.indexOf("<w:color") < stylesXml.indexOf("<w:sz"))
 
         val docXml = entries.getValue("word/document.xml").toString(Charsets.UTF_8)
         assertTrue(docXml.contains("""<w:background w:color="FCF7EA"/>"""))
@@ -169,7 +196,15 @@ class DocumentExportHelperTest {
         assertTrue(docXml.contains("Serial No. MBH 001234.5"))
         assertTrue(docXml.contains("Registration No. 101485708"))
         assertTrue(docXml.contains("<w:tbl>"))
+        assertTrue(docXml.contains("</w:tblPr><w:tblGrid>"))
         assertTrue(docXml.contains("Bengali"))
         assertTrue(docXml.contains("A+"))
+
+        val sectIdx = docXml.indexOf("<w:sectPr>")
+        val pgSzIdx = docXml.indexOf("<w:pgSz", sectIdx)
+        val pgMarIdx = docXml.indexOf("<w:pgMar", sectIdx)
+        val pgBdrIdx = docXml.indexOf("<w:pgBorders", sectIdx)
+        assertTrue(pgSzIdx in (sectIdx + 1) until pgMarIdx)
+        assertTrue(pgMarIdx < pgBdrIdx)
     }
 }

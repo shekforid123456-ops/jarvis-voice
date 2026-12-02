@@ -615,7 +615,7 @@ class JarvisAiService(private val context: Context) {
         }
         runCatching {
             val raw = collectStreamWithTimeout(excelExtractorModel, input, timeoutMs = 20_000L)
-            val json = JSONObject(raw)
+            val json = extractJsonObjectSafely(raw) ?: JSONObject(raw)
             val title = json.optCleanString("sheetTitle").ifBlank { "JarvisData" }
             val arr = json.optJSONArray("rows")
             val rows = mutableListOf<List<String>>()
@@ -682,17 +682,22 @@ class JarvisAiService(private val context: Context) {
             text(instructionPrompt)
         }
 
-        suspend fun runConverterCascade(input: Content): String {
+        suspend fun runConverterCascade(input: Content): JSONObject {
             val attempts = listOf(
-                documentConverterModel to 38_000L,
-                documentConverterSecondaryModel to 30_000L,
-                documentConverterFallbackModel to 32_000L
+                documentConverterFallbackModel to 35_000L,
+                documentConverterModel to 35_000L,
+                documentConverterSecondaryModel to 28_000L
             )
             var lastError: Throwable? = null
             for ((idx, pair) in attempts.withIndex()) {
                 val (model, timeoutMs) = pair
                 try {
-                    return collectStreamWithTimeout(model, input, timeoutMs = timeoutMs)
+                    val raw = collectStreamWithTimeout(model, input, timeoutMs = timeoutMs)
+                    val parsed = parseConvertedDocumentJson(raw, defaultTitle)
+                    if (parsed != null) {
+                        return parsed
+                    }
+                    lastError = IllegalStateException("Malformed document JSON from model #${idx + 1}")
                 } catch (e: CancellationException) {
                     if (e is TimeoutCancellationException) {
                         lastError = e
@@ -705,15 +710,12 @@ class JarvisAiService(private val context: Context) {
                     lastError = e
                     if (isAppCheckException(e)) throw e
                     Log.w(TAG, "Document converter attempt #${idx + 1} failed: ${e.message}")
-                    if (!isQuotaOrTransientError(e) && idx >= 1) {
-                        break
-                    }
                 }
             }
             throw (lastError ?: IllegalStateException("Document conversion failed."))
         }
 
-        val raw = try {
+        val json = try {
             runConverterCascade(buildContentFor(payload))
         } catch (primaryErr: Exception) {
             if (primaryErr is CancellationException && primaryErr !is TimeoutCancellationException) {
@@ -721,28 +723,32 @@ class JarvisAiService(private val context: Context) {
             }
             if (isAppCheckException(primaryErr)) throw primaryErr
 
-            if (payload is AttachedDocumentPayload.Pdf) {
-                Log.w(TAG, "Raw PDF conversion failed, rendering PDF pages to bitmaps fallback", primaryErr)
-                val pageBitmaps = DocumentExportHelper.renderPdfBytesToBitmaps(context, payload.bytes, maxPages = 6)
-                if (pageBitmaps.isNotEmpty()) {
-                    try {
-                        val pageInput = content {
-                            pageBitmaps.forEach { bmp -> image(bmp) }
-                            text(instructionPrompt)
+            when (payload) {
+                is AttachedDocumentPayload.Pdf -> {
+                    Log.w(TAG, "Raw PDF conversion failed, rendering PDF pages to bitmaps fallback", primaryErr)
+                    val pageBitmaps = DocumentExportHelper.renderPdfBytesToBitmaps(context, payload.bytes, maxPages = 6)
+                    if (pageBitmaps.isNotEmpty()) {
+                        try {
+                            val pageInput = content {
+                                pageBitmaps.forEach { bmp -> image(bmp) }
+                                text(instructionPrompt)
+                            }
+                            runConverterCascade(pageInput)
+                        } finally {
+                            pageBitmaps.forEach { runCatching { it.recycle() } }
                         }
-                        runConverterCascade(pageInput)
-                    } finally {
-                        pageBitmaps.forEach { runCatching { it.recycle() } }
+                    } else {
+                        throw primaryErr
                     }
-                } else {
-                    throw primaryErr
                 }
-            } else {
-                throw primaryErr
+                is AttachedDocumentPayload.ExtractedText -> {
+                    Log.w(TAG, "AI text conversion fallback to verbatim extracted text", primaryErr)
+                    return@withContext ConvertedDocumentResult(defaultTitle, payload.text, emptyList())
+                }
+                else -> throw primaryErr
             }
         }
 
-        val json = JSONObject(raw)
         val title = json.optCleanString("documentTitle").ifBlank { defaultTitle }
         val body = cleanMarkdownForSpeech(json.optCleanString("bodyText")).ifBlank {
             if (payload is AttachedDocumentPayload.ExtractedText) payload.text else title
@@ -836,7 +842,7 @@ class JarvisAiService(private val context: Context) {
                     )
                 }
                 val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 4_800L)
-                val json = JSONObject(raw)
+                val json = extractJsonObjectSafely(raw) ?: JSONObject(raw)
                 val isWake = json.optBoolean("isWakeWord", false)
                 val cmd = json.optCleanString("commandAfterWakeWord").ifBlank { null }
                 isWake to cmd
@@ -1021,10 +1027,12 @@ class JarvisAiService(private val context: Context) {
             msg.contains("unavailable") ||
             msg.contains("high demand") ||
             msg.contains("spikes in demand") ||
-            msg.contains("spike") ||
+            msg.contains("demand") ||
+            msg.contains("capacity") ||
             msg.contains("try again later") ||
             msg.contains("temporarily") ||
             msg.contains("busy") ||
+            msg.contains("empty response") ||
             msg.contains("timeout") ||
             msg.contains("timed out")
     }
@@ -1047,6 +1055,60 @@ class JarvisAiService(private val context: Context) {
         return result
     }
 
+    private fun extractJsonObjectSafely(raw: String): JSONObject? {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        runCatching { return JSONObject(cleaned) }
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            runCatching { return JSONObject(cleaned.substring(start, end + 1)) }
+        }
+        return null
+    }
+
+    private fun parseConvertedDocumentJson(raw: String, fallbackTitle: String): JSONObject? {
+        extractJsonObjectSafely(raw)?.let { return it }
+
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val bodyMatch = Regex(""""bodyText"\s*:\s*"((?:\\.|[^"\\])*)""").find(cleaned)
+        val recoveredBody = bodyMatch?.groupValues?.getOrNull(1)
+            ?.replace("\\n", "\n")
+            ?.replace("\\t", "\t")
+            ?.replace("\\\"", "\"")
+            ?.replace("\\\\", "\\")
+            ?.trim()
+            .orEmpty()
+        if (recoveredBody.isBlank()) return null
+
+        fun grabStr(key: String): String {
+            return Regex(""""$key"\s*:\s*"((?:\\.|[^"\\])*)"""")
+                .find(cleaned)?.groupValues?.getOrNull(1)
+                ?.replace("\\\"", "\"")
+                ?.trim()
+                .orEmpty()
+        }
+        val bodyItalicMatch = Regex(""""bodyItalic"\s*:\s*(true|false)""").find(cleaned)?.groupValues?.getOrNull(1)
+        return JSONObject().apply {
+            put("documentTitle", grabStr("documentTitle").ifBlank { fallbackTitle })
+            put("documentTheme", grabStr("documentTheme"))
+            put("pageBgColorHex", grabStr("pageBgColorHex"))
+            put("accentColorHex", grabStr("accentColorHex"))
+            put("fontFamily", grabStr("fontFamily"))
+            put("bodyItalic", bodyItalicMatch == "true")
+            put("bodyText", recoveredBody)
+        }
+    }
+
     private fun JSONObject.optCleanString(key: String): String {
         if (!has(key) || isNull(key)) return ""
         return optString(key, "").trim()
@@ -1056,7 +1118,7 @@ class JarvisAiService(private val context: Context) {
         rawJson: String,
         preferredLanguage: String
     ): JarvisStructuredDecision {
-        val json = JSONObject(rawJson)
+        val json = extractJsonObjectSafely(rawJson) ?: JSONObject(rawJson)
 
         val userTranscript = json.optCleanString("userTranscript")
         val spokenReply = json.optCleanString("spokenReply").ifBlank {
