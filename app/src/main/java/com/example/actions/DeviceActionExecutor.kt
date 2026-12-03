@@ -56,7 +56,9 @@ enum class DeviceActionType {
     VOLUME_UP,
     VOLUME_DOWN,
     MUTE_MEDIA,
-    OPEN_CAMERA
+    OPEN_CAMERA,
+    SET_VOICE_FEMALE,
+    SET_VOICE_MALE
 }
 
 data class ActionExecutionResult(
@@ -67,7 +69,17 @@ data class ActionExecutionResult(
 
 class DeviceActionExecutor(private val context: Context) {
 
-    fun execute(actionType: DeviceActionType, param: String, isBengali: Boolean): ActionExecutionResult {
+    fun execute(
+        actionType: DeviceActionType,
+        param: String,
+        isBengali: Boolean,
+        assistantName: String? = null,
+        userTitle: String? = null
+    ): ActionExecutionResult {
+        val botName = assistantName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (isBengali) "জার্ভিস" else "Jarvis"
+        val title = userTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (isBengali) "বস" else "Boss"
         return when (actionType) {
             DeviceActionType.NONE -> ActionExecutionResult(true, "")
             DeviceActionType.OPEN_APP -> openInstalledApp(param, isBengali)
@@ -83,7 +95,7 @@ class DeviceActionExecutor(private val context: Context) {
             DeviceActionType.SEND_WHATSAPP_MESSAGE -> sendWhatsAppMessage(param, isBengali)
             DeviceActionType.SEND_MESSENGER_MESSAGE -> sendMessengerMessage(param, isBengali)
             DeviceActionType.SEND_IMO_MESSAGE -> sendImoMessage(param, isBengali)
-            DeviceActionType.REPLY_TO_NOTIFICATION -> replyToNotification(param, isBengali)
+            DeviceActionType.REPLY_TO_NOTIFICATION -> replyToNotification(param, isBengali, title)
             DeviceActionType.SHARE_TEXT -> shareText(param, isBengali)
             DeviceActionType.COPY_TO_CLIPBOARD -> copyToClipboard(param, isBengali)
             DeviceActionType.WEB_SEARCH -> webSearch(param, isBengali)
@@ -92,10 +104,20 @@ class DeviceActionExecutor(private val context: Context) {
             DeviceActionType.OPEN_SETTINGS -> openSettings(param, isBengali)
             DeviceActionType.BATTERY_STATUS -> readBatteryStatus(isBengali)
             DeviceActionType.DEVICE_TIME_DATE -> readDateTime(isBengali)
-            DeviceActionType.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE, isBengali)
-            DeviceActionType.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER, isBengali)
-            DeviceActionType.MUTE_MEDIA -> adjustVolume(AudioManager.ADJUST_MUTE, isBengali)
-            DeviceActionType.OPEN_CAMERA -> openCamera(param, isBengali)
+            DeviceActionType.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE, isBengali, title)
+            DeviceActionType.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER, isBengali, title)
+            DeviceActionType.MUTE_MEDIA -> adjustVolume(AudioManager.ADJUST_MUTE, isBengali, title)
+            DeviceActionType.OPEN_CAMERA -> openCamera(param, isBengali, title)
+            DeviceActionType.SET_VOICE_FEMALE -> ActionExecutionResult(
+                true,
+                if (isBengali) "ঠিক আছে $title, এখন থেকে $botName মেয়ের কণ্ঠে কথা বলবে।"
+                else "Switched to $botName female voice, $title."
+            )
+            DeviceActionType.SET_VOICE_MALE -> ActionExecutionResult(
+                true,
+                if (isBengali) "ঠিক আছে $title, এখন থেকে $botName ছেলের কণ্ঠে কথা বলবে।"
+                else "Switched to $botName male voice, $title."
+            )
         }
     }
 
@@ -553,11 +575,16 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     private fun dialPhone(target: String, isBengali: Boolean): ActionExecutionResult {
-        val cleanedDigits = target.filter { it.isDigit() || it == '+' }
-        val contactMatch = if (cleanedDigits.length >= 3) {
+        val normalizedInput = normalizeDigitsToAscii(target.trim())
+        val cleanedDigits = extractDialableNumber(normalizedInput)
+        val isLiteralPhoneNumber = cleanedDigits != null && (
+            cleanedDigits.count { it.isDigit() } >= 7 ||
+                (cleanedDigits.count { it.isDigit() } >= 3 && normalizedInput.none { it.isLetter() })
+            )
+        val contactMatch = if (isLiteralPhoneNumber && cleanedDigits != null) {
             cleanedDigits to target.trim()
         } else {
-            lookupContactWithName(target.trim())
+            lookupContactWithName(target.trim(), preferWhatsAppValid = false)
         }
         val resolvedNumber = contactMatch?.first
         val resolvedLabel = contactMatch?.second?.ifBlank { target.trim() } ?: target.trim()
@@ -574,9 +601,9 @@ class DeviceActionExecutor(private val context: Context) {
         return runCatching {
             context.startActivity(intent)
             val msg = if (!resolvedNumber.isNullOrBlank()) {
-                if (isBengali) "$resolvedLabel নম্বরে কল করার জন্য ডায়ালার খোলা হয়েছে।" else "Opened dialer for $resolvedLabel."
+                if (isBengali) "$resolvedLabel ($resolvedNumber) নম্বরে কল করার জন্য ডায়ালার খোলা হয়েছে।" else "Opened dialer for $resolvedLabel ($resolvedNumber)."
             } else {
-                if (isBengali) "ফোন ডায়ালার খোলা হয়েছে (নম্বর বাছাই করুন)।" else "Opened phone dialer."
+                if (isBengali) "'$resolvedLabel' কন্টাক্টে না পাওয়ায় ফোন ডায়ালার খোলা হয়েছে।" else "Opened phone dialer ('$resolvedLabel' was not found in contacts)."
             }
             ActionExecutionResult(true, msg)
         }.getOrElse {
@@ -587,11 +614,60 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
-    private fun lookupContactNumber(nameQuery: String): String? {
-        return lookupContactWithName(nameQuery)?.first
+    fun getSavedContactNamesSummary(queryHint: String = "", maxContacts: Int = 220): List<String> {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return emptyList()
+
+        return runCatching {
+            val names = LinkedHashSet<String>()
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),
+                null,
+                null,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val displayName = cursor.getString(0)?.trim().orEmpty()
+                    if (displayName.isNotBlank()) {
+                        names.add(displayName)
+                    }
+                }
+            }
+            val distinctList = names.toList()
+            if (distinctList.size <= maxContacts) {
+                distinctList
+            } else if (queryHint.isNotBlank()) {
+                val queryTokens = queryHint.trim().split(Regex("\\s+")).filter { it.length >= 2 }
+                val prioritized = distinctList.sortedByDescending { name ->
+                    var score = NotificationReplyStore.scoreRecipientMatch(name, queryHint)
+                    for (t in queryTokens) {
+                        score = maxOf(score, NotificationReplyStore.scoreRecipientMatch(name, t))
+                    }
+                    score
+                }
+                prioritized.take(maxContacts)
+            } else {
+                distinctList.take(maxContacts)
+            }
+        }.getOrDefault(emptyList())
     }
 
-    private fun lookupContactWithName(nameQuery: String): Pair<String, String>? {
+    fun resolveContactDisplayName(nameQuery: String): String? {
+        return lookupContactWithName(nameQuery, preferWhatsAppValid = false)?.second
+    }
+
+    private fun lookupContactNumber(nameQuery: String, preferWhatsAppValid: Boolean = false): String? {
+        return lookupContactWithName(nameQuery, preferWhatsAppValid = preferWhatsAppValid)?.first
+    }
+
+    private fun lookupContactWithName(
+        nameQuery: String,
+        preferWhatsAppValid: Boolean = false
+    ): Pair<String, String>? {
         val cleanQuery = NotificationReplyStore.cleanRecipientQuery(nameQuery)
         if (cleanQuery.isBlank()) return null
         val granted = ContextCompat.checkSelfPermission(
@@ -601,9 +677,8 @@ class DeviceActionExecutor(private val context: Context) {
         if (!granted) return null
 
         return runCatching {
-            var exactMatch: Pair<String, String>? = null
-            var substringMatch: Pair<String, String>? = null
-            var phoneticMatch: Pair<String, String>? = null
+            var bestFullMatch: Triple<String, String, Int>? = null
+            var bestAnyMatch: Triple<String, String, Int>? = null
 
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -617,25 +692,37 @@ class DeviceActionExecutor(private val context: Context) {
             )?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val displayName = cursor.getString(0)?.trim().orEmpty()
-                    val number = cursor.getString(1)?.trim().orEmpty()
-                    if (displayName.isBlank() || number.isBlank()) continue
+                    val rawNumber = cursor.getString(1)?.trim().orEmpty()
+                    if (displayName.isBlank() || rawNumber.isBlank()) continue
 
-                    val cleanDisplay = NotificationReplyStore.cleanRecipientQuery(displayName)
-                    if (cleanDisplay == cleanQuery) {
-                        exactMatch = number to displayName
-                        break
+                    val nameScore = NotificationReplyStore.scoreRecipientMatch(displayName, nameQuery)
+                    if (nameScore <= 0) continue
+
+                    val dialable = extractDialableNumber(rawNumber) ?: continue
+                    val whatsAppReady = sanitizeWhatsAppNumber(rawNumber)
+                    val isFullNumber = dialable.count { it.isDigit() } >= 7
+
+                    if (whatsAppReady != null) {
+                        val numberForUse = if (preferWhatsAppValid) whatsAppReady else dialable
+                        val rankedScore = nameScore * 10 + 5
+                        if (bestFullMatch == null || rankedScore > bestFullMatch!!.third) {
+                            bestFullMatch = Triple(numberForUse, displayName, rankedScore)
+                        }
                     }
-                    if (substringMatch == null &&
-                        (cleanDisplay.contains(cleanQuery) || cleanQuery.contains(cleanDisplay))
-                    ) {
-                        substringMatch = number to displayName
-                    }
-                    if (phoneticMatch == null && NotificationReplyStore.phoneticNameMatches(displayName, nameQuery)) {
-                        phoneticMatch = number to displayName
+
+                    val anyScore = nameScore * 10 + (if (isFullNumber) 4 else 0)
+                    val fallbackNumber = if (preferWhatsAppValid) (whatsAppReady ?: dialable) else dialable
+                    if (bestAnyMatch == null || anyScore > bestAnyMatch!!.third) {
+                        bestAnyMatch = Triple(fallbackNumber, displayName, anyScore)
                     }
                 }
             }
-            exactMatch ?: substringMatch ?: phoneticMatch
+            val chosen = if (preferWhatsAppValid) {
+                bestFullMatch ?: bestAnyMatch
+            } else {
+                bestFullMatch ?: bestAnyMatch
+            }
+            chosen?.let { it.first to it.second }
         }.getOrNull()
     }
 
@@ -660,11 +747,16 @@ class DeviceActionExecutor(private val context: Context) {
             }
         }
 
-        val digits = rawRecipient.filter { it.isDigit() || it == '+' }
-        val contactMatch = if (digits.length >= 3) {
-            digits to rawRecipient
+        val normalizedInput = normalizeDigitsToAscii(rawRecipient)
+        val literalNumber = extractDialableNumber(normalizedInput)
+        val isLiteralPhoneNumber = literalNumber != null && (
+            literalNumber.count { it.isDigit() } >= 7 ||
+                (literalNumber.count { it.isDigit() } >= 3 && normalizedInput.none { it.isLetter() })
+            )
+        val contactMatch = if (isLiteralPhoneNumber && literalNumber != null) {
+            literalNumber to rawRecipient
         } else {
-            lookupContactWithName(rawRecipient)
+            lookupContactWithName(rawRecipient, preferWhatsAppValid = false)
         }
         val resolvedNumber = contactMatch?.first.orEmpty()
         val resolvedLabel = contactMatch?.second?.takeIf { it.isNotBlank() } ?: rawRecipient
@@ -727,7 +819,11 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
-    private fun replyToNotification(param: String, isBengali: Boolean): ActionExecutionResult {
+    private fun replyToNotification(
+        param: String,
+        isBengali: Boolean,
+        userTitle: String = if (isBengali) "বস" else "Boss"
+    ): ActionExecutionResult {
         val parts = param.split("|", limit = 3)
         val platform: String
         val sender: String
@@ -753,8 +849,8 @@ class DeviceActionExecutor(private val context: Context) {
         if (body.isBlank()) {
             return ActionExecutionResult(
                 false,
-                if (isBengali) "উত্তরে কী পাঠাতে হবে তা স্পষ্ট বুঝিনি, আবার বলুন বস।"
-                else "Please tell me what reply message you want to send."
+                if (isBengali) "উত্তরে কী পাঠাতে হবে তা স্পষ্ট বুঝিনি, আবার বলুন $userTitle।"
+                else "Please tell me what reply message you want to send, $userTitle."
             )
         }
 
@@ -827,16 +923,29 @@ class DeviceActionExecutor(private val context: Context) {
             }
         }
 
-        val digits = rawRecipient.filter { it.isDigit() || it == '+' }
-        val resolved = if (digits.length >= 6) digits else lookupContactNumber(rawRecipient).orEmpty()
+        val normalizedInput = normalizeDigitsToAscii(rawRecipient)
+        val directWhatsApp = if (normalizedInput.none { it.isLetter() } ||
+            normalizedInput.count { it.isDigit() } >= 7
+        ) {
+            sanitizeWhatsAppNumber(normalizedInput)
+        } else null
+
+        val contactMatch = if (directWhatsApp != null) {
+            directWhatsApp to rawRecipient
+        } else {
+            lookupContactWithName(rawRecipient, preferWhatsAppValid = true)
+        }
+        val matchedRawNumber = contactMatch?.first.orEmpty()
+        val resolvedLabel = contactMatch?.second?.takeIf { it.isNotBlank() } ?: rawRecipient
+        val validWhatsAppNumber = directWhatsApp ?: sanitizeWhatsAppNumber(matchedRawNumber)
 
         val pm = context.packageManager
         val whatsAppPkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pkg ->
             runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
         }
 
-        if (resolved.isNotBlank()) {
-            val url = "https://wa.me/${resolved.removePrefix("+")}?text=${Uri.encode(body)}"
+        if (validWhatsAppNumber != null) {
+            val url = "https://wa.me/$validWhatsAppNumber?text=${Uri.encode(body)}"
             val directIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 if (whatsAppPkg != null) setPackage(whatsAppPkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -849,13 +958,15 @@ class DeviceActionExecutor(private val context: Context) {
                 return ActionExecutionResult(
                     true,
                     if (isBengali) {
-                        "নতুন চ্যাট হওয়ায় $rawRecipient-এর WhatsApp খোলা হয়েছে এবং মেসেজ লেখা আছে—একবার Send বাটনে চাপলেই চলে যাবে।"
+                        "নতুন চ্যাট হওয়ায় $resolvedLabel (+$validWhatsAppNumber)-এর WhatsApp খোলা হয়েছে এবং মেসেজ লেখা আছে—একবার Send বাটনে চাপলেই চলে যাবে।"
                     } else {
-                        "Opened WhatsApp chat for $rawRecipient with your message ready—tap Send once to complete."
+                        "Opened WhatsApp chat for $resolvedLabel (+$validWhatsAppNumber) with your message ready—tap Send once to complete."
                     }
                 )
             }
         }
+
+        val hadShortInvalidNumber = matchedRawNumber.isNotBlank() && validWhatsAppNumber == null
 
         if (whatsAppPkg != null && body.isNotBlank()) {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -872,13 +983,20 @@ class DeviceActionExecutor(private val context: Context) {
                 return ActionExecutionResult(
                     true,
                     if (isBengali) {
-                        if (rawRecipient.isNotBlank()) {
-                            "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—'$rawRecipient' বেছে নিয়ে Send চাপুন।"
-                        } else {
-                            "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—কাকে পাঠাবেন নির্বাচন করে Send চাপুন।"
+                        when {
+                            hadShortInvalidNumber ->
+                                "'$resolvedLabel'-এর সেভ করা নম্বর ($matchedRawNumber) WhatsApp-এর জন্য খুব ছোট/অসম্পূর্ণ; তাই WhatsApp খুলে মেসেজটি বসিয়ে দিয়েছি—সঠিক কন্টাক্ট বেছে নিয়ে Send চাপুন।"
+                            resolvedLabel.isNotBlank() ->
+                                "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—'$resolvedLabel' বেছে নিয়ে Send চাপুন।"
+                            else ->
+                                "WhatsApp খোলা হয়েছে এবং '$body' মেসেজটি প্রস্তুত আছে—কাকে পাঠাবেন নির্বাচন করে Send চাপুন।"
                         }
                     } else {
-                        "Opened WhatsApp with '$body' ready—select the contact and tap Send."
+                        if (hadShortInvalidNumber) {
+                            "Saved number ($matchedRawNumber) for $resolvedLabel is too short for WhatsApp direct lookup. Opened WhatsApp with your message ready—pick the contact and tap Send."
+                        } else {
+                            "Opened WhatsApp with '$body' ready—select the contact and tap Send."
+                        }
                     }
                 )
             }
@@ -1162,7 +1280,11 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
-    private fun adjustVolume(direction: Int, isBengali: Boolean): ActionExecutionResult {
+    private fun adjustVolume(
+        direction: Int,
+        isBengali: Boolean,
+        userTitle: String = if (isBengali) "বস" else "Boss"
+    ): ActionExecutionResult {
         return runCatching {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager.adjustStreamVolume(
@@ -1171,9 +1293,9 @@ class DeviceActionExecutor(private val context: Context) {
                 AudioManager.FLAG_SHOW_UI
             )
             val msg = when (direction) {
-                AudioManager.ADJUST_RAISE -> if (isBengali) "বস, ভলিউম বাড়ানো হয়েছে।" else "Turned volume up, Boss."
-                AudioManager.ADJUST_LOWER -> if (isBengali) "বস, ভলিউম কমানো হয়েছে।" else "Turned volume down, Boss."
-                else -> if (isBengali) "বস, মিডিয়া সাউন্ড মিউট করা হয়েছে।" else "Muted media volume, Boss."
+                AudioManager.ADJUST_RAISE -> if (isBengali) "$userTitle, ভলিউম বাড়ানো হয়েছে।" else "Turned volume up, $userTitle."
+                AudioManager.ADJUST_LOWER -> if (isBengali) "$userTitle, ভলিউম কমানো হয়েছে।" else "Turned volume down, $userTitle."
+                else -> if (isBengali) "$userTitle, মিডিয়া সাউন্ড মিউট করা হয়েছে।" else "Muted media volume, $userTitle."
             }
             ActionExecutionResult(true, msg)
         }.getOrElse {
@@ -1184,7 +1306,11 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
-    private fun openCamera(param: String, isBengali: Boolean): ActionExecutionResult {
+    private fun openCamera(
+        param: String,
+        isBengali: Boolean,
+        userTitle: String = if (isBengali) "বস" else "Boss"
+    ): ActionExecutionResult {
         val wantVideo = param.lowercase(Locale.ROOT).let {
             it.contains("video") || it.contains("ভিডিও")
         }
@@ -1199,9 +1325,9 @@ class DeviceActionExecutor(private val context: Context) {
             ActionExecutionResult(
                 true,
                 if (isBengali) {
-                    if (wantVideo) "ভিডিও ক্যামেরা খোলা হয়েছে বস।" else "ক্যামেরা খোলা হয়েছে বস।"
+                    if (wantVideo) "ভিডিও ক্যামেরা খোলা হয়েছে $userTitle।" else "ক্যামেরা খোলা হয়েছে $userTitle।"
                 } else {
-                    if (wantVideo) "Opened video camera, Boss." else "Opened camera, Boss."
+                    if (wantVideo) "Opened video camera, $userTitle." else "Opened camera, $userTitle."
                 }
             )
         }.getOrElse {
@@ -1249,5 +1375,63 @@ class DeviceActionExecutor(private val context: Context) {
             nm.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
             true
         }.getOrDefault(false)
+    }
+
+    companion object {
+        internal fun normalizeDigitsToAscii(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                val mapped = when (ch) {
+                    '০' -> '0'
+                    '১' -> '1'
+                    '২' -> '2'
+                    '৩' -> '3'
+                    '৪' -> '4'
+                    '৫' -> '5'
+                    '৬' -> '6'
+                    '৭' -> '7'
+                    '৮' -> '8'
+                    '৯' -> '9'
+                    else -> ch
+                }
+                sb.append(mapped)
+            }
+            return sb.toString()
+        }
+
+        internal fun extractDialableNumber(raw: String): String? {
+            val ascii = normalizeDigitsToAscii(raw)
+            val filtered = buildString {
+                for (ch in ascii) {
+                    if (ch.isDigit() || (ch == '+' && isEmpty())) {
+                        append(ch)
+                    }
+                }
+            }
+            val digitCount = filtered.count { it.isDigit() }
+            return if (digitCount >= 3) filtered else null
+        }
+
+        /**
+         * Normalizes international & Bangladeshi phone numbers for WhatsApp `wa.me/<digits>` deep links.
+         * Rejects short codes / extensions (< 8 digits, e.g. "6666") so WhatsApp never shows a "too short" error.
+         */
+        internal fun sanitizeWhatsAppNumber(raw: String): String? {
+            val ascii = normalizeDigitsToAscii(raw)
+            var digits = ascii.filter { it.isDigit() }
+            if (digits.isEmpty()) return null
+
+            if (digits.startsWith("00") && digits.length > 9) {
+                digits = digits.drop(2)
+            }
+            // Bangladeshi mobile format: 01XXXXXXXXX (11 digits) -> 8801XXXXXXXXX
+            if (digits.length == 11 && digits.startsWith("01")) {
+                digits = "880" + digits.substring(1)
+            } else if (digits.length == 10 && digits.startsWith("1")) {
+                digits = "880$digits"
+            }
+
+            return if (digits.length in 8..15) digits else null
+        }
     }
 }

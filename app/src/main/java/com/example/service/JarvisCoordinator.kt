@@ -94,6 +94,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private val _isEditingDocument = MutableStateFlow(false)
     private val _statusDetailText = MutableStateFlow("")
     private val _lastExportedFile = MutableStateFlow<ExportedDocumentResult?>(null)
+    private val _selectedDocumentFontId = MutableStateFlow("AUTO")
+    private val _selectedPaperPresetId = MutableStateFlow("AUTO")
     private val _toastMessage = MutableStateFlow<String?>(null)
     private val _appCheckDebugToken = MutableStateFlow<String?>(null)
     private val _firebaseProjectId = MutableStateFlow("")
@@ -161,6 +163,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         snapshot.copy(statusDetailText = detail)
     }.combine(_lastExportedFile) { snapshot, exported ->
         snapshot.copy(lastExportedFile = exported)
+    }.combine(_selectedDocumentFontId) { snapshot, fontId ->
+        snapshot.copy(selectedDocumentFontId = fontId)
+    }.combine(_selectedPaperPresetId) { snapshot, presetId ->
+        snapshot.copy(selectedPaperPresetId = presetId)
     }.combine(_toastMessage) { snapshot, toast ->
         snapshot.copy(toastMessage = toast)
     }.combine(_appCheckDebugToken) { snapshot, token ->
@@ -225,6 +231,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             isEditingDocument = perms.isEditingDocument,
             statusDetailText = perms.statusDetailText,
             lastExportedFile = perms.lastExportedFile,
+            selectedDocumentFontId = perms.selectedDocumentFontId,
+            selectedPaperPresetId = perms.selectedPaperPresetId,
             toastMessage = perms.toastMessage,
             appCheckDebugToken = perms.appCheckToken,
             firebaseProjectId = perms.projectId,
@@ -249,6 +257,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 voicePipeline.setVoiceName(effectiveVoice)
                 voicePipeline.setSpeechRate(prefs.speechSpeed)
                 voicePipeline.setLocale(prefs.languageCode)
+                voicePipeline.setAssistantName(prefs.assistantName)
                 syncWakeAndServiceState(prefs)
             }
         }
@@ -256,7 +265,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             NotificationLiveBus.events.collect { event ->
                 val prefs = uiState.value.preferences
                 val isBn = prefs.languageCode.startsWith("bn")
-                if (prefs.announceNotifications &&
+                val allowed = NotificationClassifier.isAllowedLiveNotification(
+                    pkg = event.packageName,
+                    appLabel = event.appLabel,
+                    eventType = event.eventType,
+                    isSelfTest = false
+                )
+                if (allowed &&
+                    prefs.announceNotifications &&
                     prefs.speakReplies &&
                     !_isThinking.value &&
                     !_isVoiceConversationActive.value &&
@@ -265,7 +281,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 ) {
                     val alertText = NotificationClassifier.formatVoiceAnnouncement(event, isBn)
                     if (!alertText.isNullOrBlank()) {
-                        speakReply(alertText, followUp = false)
+                        speakReply(JarvisAiService.convertSpokenNumbersToDigits(alertText), followUp = false)
                     }
                 }
             }
@@ -276,9 +292,17 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         scope.launch {
             val existing = memoryRepository.chatMessages.first()
             if (existing.isEmpty()) {
+                val prefs = preferencesRepository.preferencesFlow.first()
+                val isBn = prefs.languageCode.startsWith("bn")
+                val botName = prefs.effectiveAssistantName(isBn)
+                val userTitle = prefs.effectiveUserTitle(isBn)
                 memoryRepository.appendChatMessage(
                     isUser = false,
-                    text = "আসসালামু আলাইকুম বস! আমি জার্ভিস। লিখে বা বাটনে কিছু জিজ্ঞেস করলে শুধু লিখিত উত্তর পাবেন—আর \"জার্ভিস\" বললে তখন থেকে আমি আপনার সাথে কথা বলব, যতক্ষণ না আপনি থামতে বলেন।",
+                    text = if (isBn) {
+                        "আসসালামু আলাইকুম $userTitle! আমি $botName। লিখে বা বাটনে কিছু জিজ্ঞেস করলে শুধু লিখিত উত্তর পাবেন—আর \"$botName\" বললে তখন থেকে আমি আপনার সাথে কথা বলব, যতক্ষণ না আপনি থামতে বলেন।"
+                    } else {
+                        "Assalamu Alaikum $userTitle! I'm $botName. Typed questions get written replies—say \"$botName\" whenever you want a live voice conversation."
+                    },
                     tagLabel = "MEMORY ACTIVE"
                 )
             }
@@ -362,7 +386,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         runCatching {
             cpuWakeLock?.let { lock ->
                 if (!lock.isHeld) {
-                    lock.acquire(55_000L)
+                    lock.acquire(10 * 60 * 1000L)
                 }
             }
         }
@@ -397,7 +421,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 }
             },
             onWakeAudioBurst = { wavBytes ->
-                aiService.detectWakeWordFromAudio(wavBytes)
+                aiService.detectWakeWordFromAudio(
+                    wavBytes = wavBytes,
+                    assistantName = uiState.value.preferences.assistantName
+                )
             },
             onFatalError = { err ->
                 _errorMessage.value = err
@@ -409,11 +436,13 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     }
 
     private fun greetWithSalamAndListen(localeCode: String) {
+        val prefs = uiState.value.preferences
         val isBn = localeCode.startsWith("bn")
+        val userTitle = prefs.effectiveUserTitle(isBn)
         val greeting = if (isBn) {
-            "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
+            "আসসালামু আলাইকুম $userTitle, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
         } else {
-            "Assalamu Alaikum Boss, how can I help you?"
+            "Assalamu Alaikum $userTitle, how can I help you?"
         }
         _isVoiceConversationActive.value = true
         consecutiveSilentTurns = 0
@@ -424,7 +453,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 tagLabel = "VOICE CHAT ON"
             )
             voicePipeline.setLocale(localeCode)
-            voicePipeline.setVoiceName(uiState.value.preferences.voiceName)
+            voicePipeline.setVoiceName(latestRequestedVoiceName ?: uiState.value.preferences.voiceName)
             voicePipeline.speak(greeting) {
                 if (_isVoiceConversationActive.value) {
                     startVoiceListening(continuousTurn = true)
@@ -507,11 +536,13 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     _isVoiceConversationActive.value = false
                     consecutiveSilentTurns = 0
                     if (wasManual) {
-                        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+                        val prefsNow = uiState.value.preferences
+                        val isBn = prefsNow.languageCode.startsWith("bn")
+                        val userTitle = prefsNow.effectiveUserTitle(isBn)
                         _errorMessage.value = if (isBn) {
-                            "স্পষ্ট কথা শোনা যায়নি বস, আরেকটু কাছে বলুন বা নিচে লিখুন।"
+                            "স্পষ্ট কথা শোনা যায়নি $userTitle, আরেকটু কাছে বলুন বা নিচে লিখুন।"
                         } else {
-                            "Didn't hear clearly, Boss. Try speaking a bit closer or type below."
+                            "Didn't catch speech clearly, $userTitle. Try speaking a bit closer or type below."
                         }
                     }
                     releaseInteractionWakeLock()
@@ -621,7 +652,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val prefs = uiState.value.preferences
         voicePipeline.stopSpeaking()
         voicePipeline.setLocale(prefs.languageCode)
-        voicePipeline.setVoiceName(prefs.voiceName)
+        voicePipeline.setVoiceName(latestRequestedVoiceName ?: prefs.voiceName)
         acquireInteractionWakeLock()
         voicePipeline.speak(text) {
             releaseInteractionWakeLock()
@@ -692,11 +723,29 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         }
     }
 
-    private fun isPureWakeCall(text: String): Boolean {
+    private fun isPureWakeCall(
+        text: String,
+        customAssistantName: String = uiState.value.preferences.assistantName
+    ): Boolean {
         val normalized = text.trim()
             .lowercase(java.util.Locale.ROOT)
             .trimEnd('?', '!', '।', '.', ',')
             .trim()
+        if (normalized.isEmpty()) return false
+        val (wakeMatched, wakeRemainder) = VoicePipeline.extractAfterCustomWakeWord(normalized, customAssistantName)
+        if (wakeMatched && wakeRemainder.isNullOrBlank()) {
+            return true
+        }
+        val customClean = customAssistantName.trim().lowercase(java.util.Locale.ROOT)
+        if (customClean.isNotEmpty() && !VoicePipeline.isDefaultJarvisName(customClean)) {
+            val customPureCalls = setOf(
+                customClean,
+                "ও $customClean", "এই $customClean", "হেই $customClean",
+                "হে $customClean", "হ্যালো $customClean", "হাই $customClean",
+                "hey $customClean", "hi $customClean", "hello $customClean", "ok $customClean"
+            )
+            return normalized in customPureCalls
+        }
         val pureCalls = setOf(
             "জার্ভিস", "জারভিস", "জার্বিস", "যারভিস", "যার বিষ", "ও জার্ভিস",
             "হেই জার্ভিস", "হে জার্ভিস", "হ্যালো জার্ভিস", "হাই জার্ভিস",
@@ -705,25 +754,41 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         return normalized in pureCalls
     }
 
-    private fun isStopVoiceConversationPhrase(text: String): Boolean {
+    private fun isStopVoiceConversationPhrase(
+        text: String,
+        customAssistantName: String = uiState.value.preferences.assistantName
+    ): Boolean {
         val normalized = text.trim()
             .lowercase(java.util.Locale.ROOT)
             .trimEnd('?', '!', '।', '.', ',')
             .trim()
         if (normalized.isEmpty()) return false
-        val exactStops = setOf(
-            "থামো", "থাম", "থামুন", "এখন থামো", "জার্ভিস থামো", "জারভিস থামো",
-            "চুপ", "চুপ করো", "চুপ কর", "চুপ থাকো", "চুপ হও", "নীরব হও",
-            "কথা বন্ধ", "কথা বন্ধ করো", "কথা বলা বন্ধ করো", "কথা বলো না",
-            "আর কথা বলো না", "কথা বলতে হবে না", "কথা বলতে না", "কথা বলতে মানা",
-            "এখন আর কথা বলো না", "ভয়েস বন্ধ করো", "কথোপকথন বন্ধ করো",
-            "থাক এখন", "ব্যাস থাক", "এখন রাখি", "পরে কথা হবে", "বিদায়", "বাই",
-            "বাই জার্ভিস", "আল্লাহ হাফেজ",
-            "stop", "stop talking", "stop speaking", "stop listening", "stop jarvis",
-            "be quiet", "shut up", "quiet", "quiet please", "mute",
-            "end conversation", "end chat", "stop conversation", "stop voice chat",
-            "that's all", "thats all", "no more talking", "bye", "bye jarvis", "goodbye"
-        )
+        val customClean = customAssistantName.trim().lowercase(java.util.Locale.ROOT)
+        val exactStops = buildSet {
+            addAll(
+                listOf(
+                    "থামো", "থাম", "থামুন", "এখন থামো", "জার্ভিস থামো", "জারভিস থামো",
+                    "চুপ", "চুপ করো", "চুপ কর", "চুপ থাকো", "চুপ হও", "নীরব হও",
+                    "কথা বন্ধ", "কথা বন্ধ করো", "কথা বলা বন্ধ করো", "কথা বলো না",
+                    "আর কথা বলো না", "কথা বলতে হবে না", "কথা বলতে না", "কথা বলতে মানা",
+                    "এখন আর কথা বলো না", "ভয়েস বন্ধ করো", "কথোপকথন বন্ধ করো",
+                    "থাক এখন", "ব্যাস থাক", "এখন রাখি", "পরে কথা হবে", "বিদায়", "বাই",
+                    "বাই জার্ভিস", "আল্লাহ হাফেজ",
+                    "stop", "stop talking", "stop speaking", "stop listening", "stop jarvis",
+                    "be quiet", "shut up", "quiet", "quiet please", "mute",
+                    "end conversation", "end chat", "stop conversation", "stop voice chat",
+                    "that's all", "thats all", "no more talking", "bye", "bye jarvis", "goodbye"
+                )
+            )
+            if (customClean.isNotEmpty()) {
+                add("$customClean থামো")
+                add("$customClean থাম")
+                add("$customClean থামুন")
+                add("বাই $customClean")
+                add("stop $customClean")
+                add("bye $customClean")
+            }
+        }
         if (normalized in exactStops) return true
         val partialStops = listOf(
             "কথা বন্ধ", "কথা বলা বন্ধ", "কথা বলো না", "কথা বলতে মানা",
@@ -748,12 +813,16 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             consecutiveSilentTurns = 0
         }
 
+        val currentPrefs = uiState.value.preferences
+        val isBnCurrent = currentPrefs.languageCode.startsWith("bn")
+        val botNameNow = currentPrefs.effectiveAssistantName(isBnCurrent)
+        val userTitleNow = currentPrefs.effectiveUserTitle(isBnCurrent)
+
         if (fromVoiceWake && pendingUri == null && isStopVoiceConversationPhrase(userText)) {
-            val isBn = uiState.value.preferences.languageCode.startsWith("bn")
-            val closing = if (isBn) {
-                "ঠিক আছে বস, কথা বন্ধ করলাম। আবার কথা বলতে চাইলে শুধু জার্ভিস বলবেন।"
+            val closing = if (isBnCurrent) {
+                "ঠিক আছে $userTitleNow, কথা বন্ধ করলাম। আবার কথা বলতে চাইলে শুধু $botNameNow বলবেন।"
             } else {
-                "Okay Boss, ending voice chat. Just say Jarvis whenever you want to talk again."
+                "Okay $userTitleNow, ending voice chat. Just say $botNameNow whenever you want to talk again."
             }
             _isVoiceConversationActive.value = false
             _pendingConfirmation.value = null
@@ -771,12 +840,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         }
 
         if (pendingUri == null && isPureWakeCall(userText)) {
-            val localeCode = uiState.value.preferences.languageCode
-            val isBn = localeCode.startsWith("bn")
-            val greeting = if (isBn) {
-                "আসসালামু আলাইকুম বস, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
+            val greeting = if (isBnCurrent) {
+                "আসসালামু আলাইকুম $userTitleNow, আমি কীভাবে আপনাকে সাহায্য করতে পারি?"
             } else {
-                "Assalamu Alaikum Boss, how can I help you?"
+                "Assalamu Alaikum $userTitleNow, how can I help you?"
             }
             _suggestedFollowUps.value = emptyList()
             scope.launch {
@@ -838,6 +905,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val prefs = uiState.value.preferences
                 val recentInbox = inboxRepository.getRecentEvents()
                 val savedMemories = memoryRepository.getAllMemories()
+                val savedContacts = withContext(Dispatchers.IO) {
+                    actionExecutor.getSavedContactNamesSummary(queryHint = userText)
+                }
                 val recentHistory = memoryRepository.getRecentChatHistory(limit = 40)
                     .dropLast(1)
                     .map { ConversationTurn(isUser = it.isUser, text = it.text, timestamp = it.timestamp) }
@@ -852,8 +922,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     memories = savedMemories,
                     pendingConfirmation = _pendingConfirmation.value,
                     recentHistory = recentHistory,
+                    savedContactNames = savedContacts,
                     attachedBitmap = decodedBitmap,
-                    attachedPayload = payload
+                    attachedPayload = payload,
+                    assistantName = prefs.effectiveAssistantName(prefs.languageCode.startsWith("bn")),
+                    userTitle = prefs.effectiveUserTitle(prefs.languageCode.startsWith("bn"))
                 )
                 applyDecisionAndRespond(
                     decision = decision,
@@ -916,8 +989,15 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val prefs = uiState.value.preferences
                 val recentInbox = inboxRepository.getRecentEvents()
                 val savedMemories = memoryRepository.getAllMemories()
+                val savedContacts = withContext(Dispatchers.IO) {
+                    actionExecutor.getSavedContactNamesSummary()
+                }
                 val recentHistory = memoryRepository.getRecentChatHistory(limit = 40)
                     .map { ConversationTurn(isUser = it.isUser, text = it.text, timestamp = it.timestamp) }
+
+                val prefsIsBn = prefs.languageCode.startsWith("bn")
+                val botName = prefs.effectiveAssistantName(prefsIsBn)
+                val userTitle = prefs.effectiveUserTitle(prefsIsBn)
 
                 val decision = aiService.processUserAudio(
                     wavBytes = wavBytes,
@@ -929,8 +1009,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     memories = savedMemories,
                     pendingConfirmation = _pendingConfirmation.value,
                     recentHistory = recentHistory,
+                    savedContactNames = savedContacts,
                     attachedBitmap = decodedBitmap,
-                    attachedPayload = payload
+                    attachedPayload = payload,
+                    assistantName = botName,
+                    userTitle = userTitle
                 )
 
                 val transcript = decision.userTranscript.trim()
@@ -939,14 +1022,13 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         consecutiveSilentTurns++
                         resumeListeningQuietly = true
                     } else {
-                        val isBn = prefs.languageCode.startsWith("bn")
                         _isVoiceConversationActive.value = false
                         consecutiveSilentTurns = 0
                         isManualSingleMicTap = false
-                        _errorMessage.value = if (isBn) {
-                            "কথা স্পষ্ট বোঝা যায়নি বস, আরেকবার বলুন বা নিচে লিখুন।"
+                        _errorMessage.value = if (prefsIsBn) {
+                            "কথা স্পষ্ট বোঝা যায়নি $userTitle, আরেকবার বলুন বা নিচে লিখুন।"
                         } else {
-                            "Didn't catch speech clearly. Try again or type below."
+                            "Didn't catch speech clearly, $userTitle. Try again or type below."
                         }
                         endQuietlyToWake = true
                     }
@@ -957,7 +1039,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 consecutiveSilentTurns = 0
                 val transcriptLog = when (payload) {
                     is AttachedDocumentPayload.Image ->
-                        if (prefs.languageCode.startsWith("bn")) "[ছবি] $transcript" else "[Photo] $transcript"
+                        if (prefsIsBn) "[ছবি] $transcript" else "[Photo] $transcript"
                     is AttachedDocumentPayload.Pdf ->
                         "[PDF: ${payload.fileName}] $transcript"
                     is AttachedDocumentPayload.ExtractedText ->
@@ -978,12 +1060,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val effectiveDecision = if (isStopVoiceConversationPhrase(transcript) ||
                     decision.intentType == JarvisIntentType.END_VOICE_CHAT
                 ) {
-                    val isBn = prefs.languageCode.startsWith("bn")
                     decision.copy(
                         intentType = JarvisIntentType.END_VOICE_CHAT,
                         spokenReply = decision.spokenReply.ifBlank {
-                            if (isBn) "ঠিক আছে বস, কথা বন্ধ করলাম। আবার কথা বলতে চাইলে শুধু জার্ভিস বলবেন।"
-                            else "Okay Boss, ending voice chat. Just say Jarvis when you want to talk again."
+                            if (prefsIsBn) "ঠিক আছে $userTitle, কথা বন্ধ করলাম। আবার কথা বলতে চাইলে শুধু $botName বলবেন।"
+                            else "Okay $userTitle, ending voice chat. Just say $botName when you want to talk again."
                         },
                         expectsFollowUp = false
                     )
@@ -1041,6 +1122,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         fromVoice: Boolean = false
     ) {
         val isBn = prefs.languageCode.startsWith("bn")
+        val botName = prefs.effectiveAssistantName(isBn)
+        val userTitle = prefs.effectiveUserTitle(isBn)
 
         decision.memoryUpdates.forEach { update ->
             memoryRepository.saveMemory(update.category, update.content)
@@ -1059,6 +1142,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         } else null
         var assistantImagePath: String? = null
         var followUpOverrides: List<String>? = null
+        var voiceNameOverride: String? = null
         var shouldListenFollowUp = decision.expectsFollowUp
 
         when (decision.intentType) {
@@ -1066,7 +1150,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val ids = if (decision.targetItemIds.isNotEmpty()) {
                     decision.targetItemIds
                 } else {
-                    recentInbox.filter { !it.isRead }.map { it.id }
+                    recentInbox.filter {
+                        !it.isRead && NotificationClassifier.isAllowedLiveNotification(
+                            pkg = it.packageName,
+                            appLabel = it.appLabel,
+                            eventType = it.eventType,
+                            isSelfTest = false
+                        )
+                    }.map { it.id }
                 }
                 if (ids.isNotEmpty()) {
                     _pendingConfirmation.value = PendingConfirmationContext(
@@ -1129,7 +1220,20 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 _pendingConfirmation.value = null
 
                 if (typeToRun != DeviceActionType.NONE) {
-                    val result = actionExecutor.execute(typeToRun, paramToRun, isBn)
+                    if (typeToRun == DeviceActionType.SET_VOICE_FEMALE || typeToRun == DeviceActionType.SET_VOICE_MALE) {
+                        val switchedVoice = if (typeToRun == DeviceActionType.SET_VOICE_FEMALE) "Aoede" else "Charon"
+                        latestRequestedVoiceName = switchedVoice
+                        voiceNameOverride = switchedVoice
+                        voicePipeline.setVoiceName(switchedVoice)
+                        preferencesRepository.setVoiceName(switchedVoice)
+                    }
+                    val result = actionExecutor.execute(
+                        actionType = typeToRun,
+                        param = paramToRun,
+                        isBengali = isBn,
+                        assistantName = botName,
+                        userTitle = userTitle
+                    )
                     result.flashlightState?.let { _isFlashlightOn.value = it }
                     if (typeToRun == DeviceActionType.BATTERY_STATUS ||
                         typeToRun == DeviceActionType.DEVICE_TIME_DATE ||
@@ -1145,6 +1249,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         typeToRun == DeviceActionType.VOLUME_DOWN ||
                         typeToRun == DeviceActionType.MUTE_MEDIA ||
                         typeToRun == DeviceActionType.OPEN_CAMERA ||
+                        typeToRun == DeviceActionType.SET_VOICE_FEMALE ||
+                        typeToRun == DeviceActionType.SET_VOICE_MALE ||
                         !result.success
                     ) {
                         if (result.message.isNotBlank()) {
@@ -1208,9 +1314,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 try {
                     if (sourceBmp == null) {
                         finalReply = if (isBn) {
-                            "বস, কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিতে পরিবর্তন করতে নিচের ছবির আইকন থেকে আগে কাগজের ছবিটি যুক্ত করুন।"
+                            "$userTitle, কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিতে পরিবর্তন করতে নিচের ছবির আইকন থেকে আগে কাগজের ছবিটি যুক্ত করুন।"
                         } else {
-                            "Boss, please attach the paper or official document photo using the photo icon below so I can edit it."
+                            "$userTitle, please attach the paper or official document photo using the photo icon below so I can edit it."
                         }
                         tagLabel = "NEED PHOTO"
                     } else {
@@ -1232,9 +1338,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                             finalReply = if (decision.spokenReply.isNotBlank()) {
                                 decision.spokenReply
                             } else if (isBn) {
-                                "বস, আপনার নির্দেশনা অনুযায়ী কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিটি ঠিক করে দিয়েছি। নিচ থেকে গ্যালারিতে সেভ, শেয়ার বা Word/PDF বানাতে পারবেন।"
+                                "$userTitle, আপনার নির্দেশনা অনুযায়ী কাগজ বা অফিসিয়াল ডকুমেন্টের ছবিটি ঠিক করে দিয়েছি। নিচ থেকে গ্যালারিতে সেভ, শেয়ার বা Word/PDF বানাতে পারবেন।"
                             } else {
-                                "Done Boss! Your document image has been edited. You can save, share, or export it to Word/PDF below."
+                                "Done $userTitle! Your document image has been edited. You can save, share, or export it to Word/PDF below."
                             }
                             followUpOverrides = if (isBn) {
                                 listOf("PDF ফাইল বানাও", "Word ফাইল বানাও")
@@ -1270,9 +1376,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                                 _lastExportedFile.value = exported
                                 tagLabel = "WORD READY"
                                 finalReply = if (isBn) {
-                                    "বস, সরাসরি ছবির পিক্সেল এডিট সার্ভিসের ফ্রি কোটা পূর্ণ থাকায়, আমি সম্পূর্ণ কাগজটি ওয়ার্ড বাই ওয়ার্ড ও ডিজাইন ব্যাকগ্রাউন্ডসহ editable Word (.docx) ফাইল (${exported.fileName}) তৈরি করে দিয়েছি।"
+                                    "$userTitle, সরাসরি ছবির পিক্সেল এডিট সার্ভিসের ফ্রি কোটা পূর্ণ থাকায়, আমি সম্পূর্ণ কাগজটি ওয়ার্ড বাই ওয়ার্ড ও ডিজাইন ব্যাকগ্রাউন্ডসহ editable Word (.docx) ফাইল (${exported.fileName}) তৈরি করে দিয়েছি।"
                                 } else {
-                                    "Boss, since the image pixel-edit free quota is exhausted, I extracted your document word-for-word with full design into an editable Word (.docx) file (${exported.fileName})."
+                                    "$userTitle, since the image pixel-edit free quota is exhausted, I extracted your document word-for-word with full design into an editable Word (.docx) file (${exported.fileName})."
                                 }
                             } else {
                                 throw editErr
@@ -1310,6 +1416,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     !decision.spokenReply.contains("\n") &&
                     !decision.spokenReply.contains("|")
 
+                val selectedFontId = _selectedDocumentFontId.value
+                val selectedPresetId = _selectedPaperPresetId.value
                 var tempDecodedRecentBmp: Bitmap? = null
                 val convertedFromAttachment = try {
                     val effectivePayload: AttachedDocumentPayload? = attachedPayload
@@ -1327,7 +1435,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         aiService.convertAttachmentToDocument(
                             payload = effectivePayload,
                             targetFormat = format,
-                            preferredLanguage = prefs.languageCode
+                            preferredLanguage = prefs.languageCode,
+                            preferredFontId = selectedFontId,
+                            preferredPresetId = selectedPresetId
                         )
                     } else null
                 } finally {
@@ -1356,7 +1466,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         fallbackContent.isNotBlank() -> fallbackContent
                         else -> decision.spokenReply
                     }
-                    designOptions = com.example.actions.DocxDesignOptions()
+                    designOptions = com.example.actions.DocumentFontCatalog.applyUserOverrides(
+                        base = com.example.actions.DocxDesignOptions(),
+                        fontId = selectedFontId,
+                        presetId = selectedPresetId
+                    )
                     tableRows = if (format == DocumentExportFormat.EXCEL) {
                         val (_, aiRows) = aiService.extractExcelTable(contentToExport, attachedBitmap, attachedPayload)
                         if (aiRows.isNotEmpty()) aiRows
@@ -1384,9 +1498,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 _lastExportedFile.value = exported
                 tagLabel = "${format.name} READY"
                 finalReply = if (isBn) {
-                    "বস, আপনার ${format.displayBn} ফাইল তৈরি হয়েছে (${exported.fileName}) এবং Downloads/JarvisVoice ফোল্ডারে সেভ করা হয়েছে। পপ-আপ থেকে সরাসরি খুলতে বা শেয়ার করতে পারবেন।"
+                    "$userTitle, আপনার ${format.displayBn} ফাইল তৈরি হয়েছে (${exported.fileName}) এবং Downloads/JarvisVoice ফোল্ডারে সেভ করা হয়েছে। পপ-আপ থেকে সরাসরি খুলতে বা শেয়ার করতে পারবেন।"
                 } else {
-                    "Done Boss! Created ${exported.fileName} and saved it to Downloads/JarvisVoice. Tap Open or Share from the dialog."
+                    "Done $userTitle! Created ${exported.fileName} and saved it to Downloads/JarvisVoice. Tap Open or Share from the dialog."
                 }
                 shouldListenFollowUp = false
             }
@@ -1406,28 +1520,87 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             }
 
             JarvisIntentType.CHAT_ANSWER -> {
-                if (!decision.expectsFollowUp) {
-                    _pendingConfirmation.value = null
-                }
-                if (decision.needsResearch && attachedPayload == null && attachedBitmap == null && userQuestionForResearch.isNotBlank()) {
-                    _isEditingDocument.value = true
-                    _statusDetailText.value = if (isBn) {
-                        "তথ্য যাচাই ও গুগলে রিসার্চ হচ্ছে…"
-                    } else {
-                        "Researching & verifying facts…"
-                    }
-                    val (verifiedReply, searchQueries) = aiService.researchVerifiedAnswer(
-                        question = userQuestionForResearch,
-                        preferredLanguage = prefs.languageCode,
-                        recentHistory = recentHistory,
-                        memories = savedMemories
+                val qLow = userQuestionForResearch.lowercase(java.util.Locale.ROOT)
+                val mentionsVoice = qLow.contains("ভয়েস") || qLow.contains("ভয়েস") ||
+                    qLow.contains("কণ্ঠ") || qLow.contains("কন্ঠ") ||
+                    qLow.contains("গলা") || qLow.contains("voice")
+                val wantsFemaleVoice = mentionsVoice && (
+                    qLow.contains("মেয়ে") || qLow.contains("মেয়ে") || qLow.contains("মেয়েদের") ||
+                        qLow.contains("নারী") || qLow.contains("মহিলা") || qLow.contains("female") || qLow.contains("girl")
                     )
-                    if (verifiedReply.isNotBlank()) {
-                        finalReply = verifiedReply
-                        tagLabel = tagLabel ?: if (searchQueries.isNotEmpty()) {
-                            "VERIFIED • SEARCH"
+                val wantsMaleVoice = mentionsVoice && !wantsFemaleVoice && (
+                    qLow.contains("ছেলে") || qLow.contains("পুরুষ") || qLow.contains("male") || qLow.contains("boy")
+                    )
+                if (wantsFemaleVoice || wantsMaleVoice) {
+                    val targetType = if (wantsFemaleVoice) {
+                        DeviceActionType.SET_VOICE_FEMALE
+                    } else {
+                        DeviceActionType.SET_VOICE_MALE
+                    }
+                    val switchedVoice = if (wantsFemaleVoice) "Aoede" else "Charon"
+                    latestRequestedVoiceName = switchedVoice
+                    voiceNameOverride = switchedVoice
+                    voicePipeline.setVoiceName(switchedVoice)
+                    preferencesRepository.setVoiceName(switchedVoice)
+                    val switchResult = actionExecutor.execute(
+                        actionType = targetType,
+                        param = "",
+                        isBengali = isBn,
+                        assistantName = botName,
+                        userTitle = userTitle
+                    )
+                    if (switchResult.message.isNotBlank()) {
+                        finalReply = switchResult.message
+                    }
+                    tagLabel = tagLabel ?: "EXECUTED"
+                    shouldListenFollowUp = fromVoice
+                } else {
+                    if (!decision.expectsFollowUp) {
+                        _pendingConfirmation.value = null
+                    }
+                    val shallowSubstantiveAnswer = !decision.expectsFollowUp &&
+                        userQuestionForResearch.length >= 24 &&
+                        finalReply.length < 110 &&
+                        !isPureWakeCall(userQuestionForResearch)
+                    val shouldDeepReason = (decision.needsResearch || shallowSubstantiveAnswer) &&
+                        attachedPayload == null &&
+                        attachedBitmap == null &&
+                        userQuestionForResearch.isNotBlank()
+                    if (shouldDeepReason) {
+                        _isEditingDocument.value = true
+                        _statusDetailText.value = if (isBn) {
+                            "গভীর বিশ্লেষণ ও গুগলে রিসার্চ হচ্ছে…"
                         } else {
-                            "VERIFIED ANSWER"
+                            "Deep reasoning & verifying facts…"
+                        }
+                        try {
+                            val (verifiedReply, searchQueries) = aiService.researchVerifiedAnswer(
+                                question = userQuestionForResearch,
+                                preferredLanguage = prefs.languageCode,
+                                recentHistory = recentHistory,
+                                memories = savedMemories,
+                                assistantName = botName,
+                                userTitle = userTitle
+                            )
+                            if (verifiedReply.isNotBlank() &&
+                                (decision.needsResearch || verifiedReply.length >= finalReply.length)
+                            ) {
+                                finalReply = verifiedReply
+                                tagLabel = tagLabel ?: if (searchQueries.isNotEmpty()) {
+                                    "VERIFIED • SEARCH"
+                                } else {
+                                    "DEEP REASONED"
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val msg = (e.message.orEmpty() + (e.cause?.message.orEmpty())).lowercase(java.util.Locale.US)
+                            if (msg.contains("app check") || msg.contains("appcheck") || msg.contains("attestation")) {
+                                throw e
+                            }
+                            if (decision.needsResearch) throw e
+                            Log.w(TAG, "Optional deep-reasoning upgrade skipped: ${e.message}")
                         }
                     }
                 }
@@ -1440,6 +1613,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             shouldListenFollowUp = true
         }
 
+        finalReply = JarvisAiService.convertSpokenNumbersToDigits(
+            enforceCustomPersona(finalReply, prefs, isBn)
+        )
+
         _suggestedFollowUps.value = followUpOverrides ?: decision.suggestedFollowUps
         memoryRepository.appendChatMessage(
             isUser = false,
@@ -1448,8 +1625,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             imagePath = assistantImagePath
         )
 
-        if (fromVoice) {
-            speakReply(finalReply, followUp = shouldListenFollowUp)
+        val shouldForceSpeakVoiceSwitch = voiceNameOverride != null
+        if (fromVoice || shouldForceSpeakVoiceSwitch) {
+            speakReply(
+                text = finalReply,
+                followUp = shouldListenFollowUp,
+                voiceNameOverride = voiceNameOverride,
+                forceSpeak = shouldForceSpeakVoiceSwitch
+            )
         } else {
             releaseInteractionWakeLock()
             if (prefs.wakeWordEnabled && _hasMicPermission.value && !_isVoiceConversationActive.value) {
@@ -1471,6 +1654,19 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         recentInbox: List<InboxEventEntity>,
         recentHistory: List<ConversationTurn>
     ): String {
+        if (actionType == DeviceActionType.DIAL_CALL) {
+            val cleanQuery = rawParam.trim()
+            if (cleanQuery.isBlank() || DeviceActionExecutor.extractDialableNumber(cleanQuery) != null) {
+                return cleanQuery
+            }
+            actionExecutor.resolveContactDisplayName(cleanQuery)?.let { return it }
+            val matchedInbox = recentInbox.firstOrNull { ev ->
+                NotificationReplyStore.phoneticNameMatches(ev.senderName, cleanQuery)
+            }?.senderName
+            if (!matchedInbox.isNullOrBlank()) return matchedInbox
+            return NotificationReplyStore.transliterateToCleanEnglishName(cleanQuery).ifBlank { cleanQuery }
+        }
+
         val messagingTypes = setOf(
             DeviceActionType.COMPOSE_SMS,
             DeviceActionType.SEND_WHATSAPP_MESSAGE,
@@ -1509,8 +1705,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             )
             val bestInboxEvent = recentInbox
                 .filter { ev ->
-                    (ev.eventType == EventType.SMS || ev.eventType == EventType.MESSAGE) &&
-                        !NotificationClassifier.parseDirection(ev).let { it == NotificationDirection.OUTGOING }
+                    ev.eventType == EventType.MESSAGE &&
+                        NotificationClassifier.isTrackedSocialMessagingPackage(ev.packageName, ev.appLabel) &&
+                        NotificationClassifier.parseDirection(ev) != NotificationDirection.OUTGOING
                 }
                 .firstOrNull { ev ->
                     val stripped = NotificationClassifier.stripTag(ev.messageBody)
@@ -1523,10 +1720,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 .firstOrNull { turn ->
                     !turn.isUser &&
                         turn.text.length >= 18 &&
-                        !turn.text.startsWith("আসসালামু আলাইকুম বস") &&
-                        !turn.text.startsWith("Assalamu Alaikum Boss") &&
-                        !turn.text.contains("SMS লেখার স্ক্রিন") &&
-                        !turn.text.contains("আমি কীভাবে আপনাকে সাহায্য করতে পারি")
+                        !turn.text.contains("আমি কীভাবে আপনাকে সাহায্য করতে পারি") &&
+                        !turn.text.contains("how can I help you", ignoreCase = true) &&
+                        !turn.text.contains("SMS লেখার স্ক্রিন")
                 }
 
             when {
@@ -1541,8 +1737,27 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
         val resolvedRecipient = if (recipient.isBlank() && !isThreePart) {
             recentInbox.firstOrNull {
-                it.eventType == EventType.SMS || it.eventType == EventType.MESSAGE
+                it.eventType == EventType.MESSAGE &&
+                    NotificationClassifier.isTrackedSocialMessagingPackage(it.packageName, it.appLabel)
             }?.senderName.orEmpty()
+        } else if (recipient.isNotBlank() && DeviceActionExecutor.extractDialableNumber(recipient) == null) {
+            val platformHint = when (actionType) {
+                DeviceActionType.SEND_WHATSAPP_MESSAGE -> "whatsapp"
+                DeviceActionType.SEND_MESSENGER_MESSAGE -> "messenger"
+                DeviceActionType.SEND_IMO_MESSAGE -> "imo"
+                else -> platform
+            }
+            val activeNotifSender = NotificationReplyStore.findMatchedSenderName(platformHint, recipient)
+            val phonebookMatch = actionExecutor.resolveContactDisplayName(recipient)
+            val inboxMatch = recentInbox.firstOrNull { ev ->
+                NotificationReplyStore.phoneticNameMatches(ev.senderName, recipient)
+            }?.senderName
+            when {
+                !phonebookMatch.isNullOrBlank() -> phonebookMatch
+                !activeNotifSender.isNullOrBlank() -> activeNotifSender
+                !inboxMatch.isNullOrBlank() -> inboxMatch
+                else -> NotificationReplyStore.transliterateToCleanEnglishName(recipient).ifBlank { recipient }
+            }
         } else {
             recipient
         }
@@ -1560,10 +1775,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         consecutiveSilentTurns = 0
         val prefs = uiState.value.preferences
         val isBn = prefs.languageCode.startsWith("bn")
+        val botName = prefs.effectiveAssistantName(isBn)
         _errorMessage.value = if (isBn) {
-            "জার্ভিসের উত্তর আসতে সময় লাগছে। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।"
+            "${botName}-এর উত্তর আসতে সময় লাগছে। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।"
         } else {
-            "Jarvis timed out waiting for a response. Please check your connection and try again."
+            "$botName timed out waiting for a response. Please check your connection and try again."
         }
         releaseInteractionWakeLock()
         if (prefs.wakeWordEnabled && _hasMicPermission.value) {
@@ -1604,13 +1820,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private fun speakReply(
         text: String,
         followUp: Boolean,
-        voiceNameOverride: String? = null
+        voiceNameOverride: String? = null,
+        forceSpeak: Boolean = false
     ) {
         val prefs = uiState.value.preferences
         val targetVoice = voiceNameOverride ?: latestRequestedVoiceName ?: prefs.voiceName
         voicePipeline.setLocale(prefs.languageCode)
         voicePipeline.setVoiceName(targetVoice)
-        if (!prefs.speakReplies) {
+        if (!prefs.speakReplies && !forceSpeak) {
             if (followUp && (_isVoiceConversationActive.value || prefs.autoFollowUpMic) && _hasMicPermission.value) {
                 startVoiceListening(continuousTurn = _isVoiceConversationActive.value)
             } else {
@@ -1701,7 +1918,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         voicePipeline.setVoiceName(voiceName)
         scope.launch {
             preferencesRepository.setVoiceName(voiceName)
-            if (changed && prefs.speakReplies && !_isThinking.value && !voicePipeline.isListening.value) {
+            if (changed && !_isThinking.value && !voicePipeline.isListening.value) {
                 previewCurrentVoice(voiceName, prefs.languageCode)
             }
         }
@@ -1720,16 +1937,56 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         languageCode: String = uiState.value.preferences.languageCode
     ) {
         if (_isThinking.value || voicePipeline.isListening.value) return
+        val prefs = uiState.value.preferences
         val isBn = languageCode.startsWith("bn")
+        val botName = prefs.effectiveAssistantName(isBn)
+        val userTitle = prefs.effectiveUserTitle(isBn)
         val isFemale = VoicePipeline.isFemaleVoice(voiceName)
         val preview = if (isBn) {
-            if (isFemale) "আসসালামু আলাইকুম বস, আমি জার্ভিস। এখন আপনি মেয়ের কণ্ঠে পরিষ্কার ও স্বাভাবিক বাংলায় আমার কথা শুনতে পাচ্ছেন।"
-            else "আসসালামু আলাইকুম বস, আমি জার্ভিস। এখন আপনি ছেলের কণ্ঠে পরিষ্কার ও স্বাভাবিক বাংলায় আমার কথা শুনতে পাচ্ছেন।"
+            if (isFemale) "আসসালামু আলাইকুম $userTitle, আমি $botName। এখন আপনি মেয়ের কণ্ঠে পরিষ্কার ও স্বাভাবিক বাংলায় আমার কথা শুনতে পাচ্ছেন।"
+            else "আসসালামু আলাইকুম $userTitle, আমি $botName। এখন আপনি ছেলের কণ্ঠে পরিষ্কার ও স্বাভাবিক বাংলায় আমার কথা শুনতে পাচ্ছেন।"
         } else {
-            if (isFemale) "Assalamu Alaikum Boss, this is Jarvis speaking in a clear, natural female voice."
-            else "Assalamu Alaikum Boss, this is Jarvis speaking in a clear, natural male voice."
+            if (isFemale) "Assalamu Alaikum $userTitle, this is $botName speaking in a clear, natural female voice."
+            else "Assalamu Alaikum $userTitle, this is $botName speaking in a clear, natural male voice."
         }
-        speakReply(preview, followUp = false, voiceNameOverride = voiceName)
+        speakReply(preview, followUp = false, voiceNameOverride = voiceName, forceSpeak = true)
+    }
+
+    fun setAssistantName(name: String) {
+        val clean = name.trim().take(32)
+        voicePipeline.setAssistantName(clean)
+        scope.launch { preferencesRepository.setAssistantName(clean) }
+        val prefs = uiState.value.preferences
+        val isBn = prefs.languageCode.startsWith("bn")
+        val display = if (clean.isNotBlank()) clean else if (isBn) "জার্ভিস" else "Jarvis"
+        _toastMessage.value = if (isBn) {
+            "সহকারীর নাম \"$display\" সেট করা হয়েছে — এখন \"$display\" বললেই সাড়া দেবে।"
+        } else {
+            "Assistant name set to \"$display\" — it will respond to \"$display\"."
+        }
+        if (prefs.wakeWordEnabled && _hasMicPermission.value && !_isVoiceConversationActive.value && !_isThinking.value) {
+            startWakeWordMonitor(prefs.languageCode)
+        }
+    }
+
+    fun setUserTitle(title: String) {
+        val clean = title.trim().take(32)
+        scope.launch { preferencesRepository.setUserTitle(clean) }
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        val display = if (clean.isNotBlank()) clean else if (isBn) "বস" else "Boss"
+        _toastMessage.value = if (isBn) {
+            "এখন থেকে আপনাকে \"$display\" বলে ডাকবে।"
+        } else {
+            "Will now address you as \"$display\"."
+        }
+    }
+
+    fun setDocumentFontId(fontId: String) {
+        _selectedDocumentFontId.value = fontId
+    }
+
+    fun setPaperPresetId(presetId: String) {
+        _selectedPaperPresetId.value = presetId
     }
 
     fun setSpeechSpeed(speed: Float) {
@@ -1801,6 +2058,11 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     emptyList()
                 }
 
+                val designOptions = com.example.actions.DocumentFontCatalog.applyUserOverrides(
+                    base = com.example.actions.DocxDesignOptions(),
+                    fontId = _selectedDocumentFontId.value,
+                    presetId = _selectedPaperPresetId.value
+                )
                 val result = withContext(Dispatchers.IO) {
                     DocumentExportHelper.exportDocument(
                         context = appContext,
@@ -1808,7 +2070,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                         title = title,
                         bodyText = text,
                         tableRows = tableRows,
-                        imagePath = if (format == DocumentExportFormat.PDF) imagePath else null
+                        imagePath = if (format == DocumentExportFormat.PDF) imagePath else null,
+                        designOptions = designOptions
                     )
                 }
                 _lastExportedFile.value = result
@@ -1824,13 +2087,15 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     }
 
     fun saveEditedImageToGallery(imagePath: String) {
-        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        val prefs = uiState.value.preferences
+        val isBn = prefs.languageCode.startsWith("bn")
+        val userTitle = prefs.effectiveUserTitle(isBn)
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
                 DocumentExportHelper.saveImageToGallery(appContext, imagePath)
             }
             _toastMessage.value = if (saved) {
-                if (isBn) "বস, ছবিটি গ্যালারিতে (Pictures/JarvisVoice) সেভ হয়েছে।" else "Saved to Gallery (Pictures/JarvisVoice)."
+                if (isBn) "$userTitle, ছবিটি গ্যালারিতে (Pictures/JarvisVoice) সেভ হয়েছে।" else "Saved to Gallery (Pictures/JarvisVoice)."
             } else {
                 if (isBn) "ছবিটি গ্যালারিতে সেভ করা যায়নি।" else "Could not save image to Gallery."
             }
@@ -1866,9 +2131,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 payload = withContext(Dispatchers.IO) {
                     DocumentExportHelper.loadAttachmentPayload(appContext, pendingUri)
                 }
+                val userTitle = prefs.effectiveUserTitle(isBn)
                 if (payload == null) {
                     _errorMessage.value = if (isBn) {
-                        "দুঃখিত বস, এই ফাইলটি পড়া যায়নি। অনুগ্রহ করে অন্য ফাইল, PDF বা ছবি দিন।"
+                        "দুঃখিত $userTitle, এই ফাইলটি পড়া যায়নি। অনুগ্রহ করে অন্য ফাইল, PDF বা ছবি দিন।"
                     } else {
                         "Could not read this file. Please try another file, PDF, or photo."
                     }
@@ -1895,7 +2161,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val converted = aiService.convertAttachmentToDocument(
                     payload = payload,
                     targetFormat = format,
-                    preferredLanguage = prefs.languageCode
+                    preferredLanguage = prefs.languageCode,
+                    preferredFontId = _selectedDocumentFontId.value,
+                    preferredPresetId = _selectedPaperPresetId.value
                 )
 
                 val tableRows = if (format == DocumentExportFormat.EXCEL) {
@@ -1920,9 +2188,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 _lastExportedFile.value = exported
 
                 val reply = if (isBn) {
-                    "বস, ${payload.fileName} থেকে আপনার ${format.displayBn} ফাইল তৈরি হয়েছে (${exported.fileName}) এবং Downloads/JarvisVoice ফোল্ডারে সেভ করা হয়েছে। পপ-আপ থেকে সরাসরি খুলতে বা শেয়ার করতে পারবেন।"
+                    "$userTitle, ${payload.fileName} থেকে আপনার ${format.displayBn} ফাইল তৈরি হয়েছে (${exported.fileName}) এবং Downloads/JarvisVoice ফোল্ডারে সেভ করা হয়েছে। পপ-আপ থেকে সরাসরি খুলতে বা শেয়ার করতে পারবেন।"
                 } else {
-                    "Done Boss! Converted ${payload.fileName} into ${exported.fileName} and saved it to Downloads/JarvisVoice."
+                    "Done $userTitle! Converted ${payload.fileName} into ${exported.fileName} and saved it to Downloads/JarvisVoice."
                 }
                 memoryRepository.appendChatMessage(
                     isUser = false,
@@ -1983,6 +2251,58 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         return true
     }
 
+    fun shareAppCheckDebugToken(): Boolean {
+        refreshAppCheckDiagnostics()
+        val token = _appCheckDebugToken.value ?: return false
+        val projId = _firebaseProjectId.value.ifBlank { getFirebaseProjectId(appContext) }
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        val botName = uiState.value.preferences.effectiveAssistantName(isBn)
+        val shareText = if (isBn) {
+            "$botName App Check Debug Token:\n$token\n\nসেট করার নিয়ম: আপনার নিজের ফোনে/পিসিতে Firebase Console (প্রজেক্ট: $projId) -> App Check -> Jarvis Voice (⋮) -> Manage debug tokens -> Add debug token-এ এই কোডটি বসিয়ে Save দিন।"
+        } else {
+            "$botName App Check Debug Token:\n$token\n\nPaste into Firebase Console (Project: $projId) -> App Check -> Jarvis Voice -> Manage debug tokens -> Add debug token."
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "$botName App Check Debug Token")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        val chooser = Intent.createChooser(
+            intent,
+            if (isBn) "ডেভেলপারের ফোনে টোকেন পাঠান" else "Share Debug Token"
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            appContext.startActivity(chooser)
+            true
+        }.getOrElse {
+            copyAppCheckDebugToken()
+        }
+    }
+
+    private fun enforceCustomPersona(
+        rawText: String,
+        prefs: JarvisPreferences,
+        isBn: Boolean
+    ): String {
+        var result = rawText
+        if (prefs.hasCustomUserTitle()) {
+            val targetTitle = prefs.effectiveUserTitle(isBn)
+            result = result
+                .replace(Regex("(?<![\\u0980-\\u09FFA-Za-z0-9])বস(?![\\u0980-\\u09FFA-Za-z0-9])"), targetTitle)
+                .replace(Regex("(?<![\\u0980-\\u09FFA-Za-z0-9])Boss(?![\\u0980-\\u09FFA-Za-z0-9])", RegexOption.IGNORE_CASE), targetTitle)
+        }
+        if (prefs.hasCustomAssistantName()) {
+            val targetAssistant = prefs.effectiveAssistantName(isBn)
+            result = result
+                .replace(Regex("(?<![\\u0980-\\u09FFA-Za-z0-9])জার্ভিস(?![\\u0980-\\u09FFA-Za-z0-9])"), targetAssistant)
+                .replace(Regex("(?<![\\u0980-\\u09FFA-Za-z0-9])জারভিস(?![\\u0980-\\u09FFA-Za-z0-9])"), targetAssistant)
+                .replace(Regex("(?<![\\u0980-\\u09FFA-Za-z0-9])Jarvis(?![\\u0980-\\u09FFA-Za-z0-9])", RegexOption.IGNORE_CASE), targetAssistant)
+        }
+        return result
+    }
+
     fun openFirebaseAppCheckConsole() {
         val projId = _firebaseProjectId.value.ifBlank { getFirebaseProjectId(appContext) }
         val url = if (projId.isNotBlank()) {
@@ -2036,6 +2356,8 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val isEditingDocument: Boolean = false,
         val statusDetailText: String = "",
         val lastExportedFile: ExportedDocumentResult? = null,
+        val selectedDocumentFontId: String = "AUTO",
+        val selectedPaperPresetId: String = "AUTO",
         val toastMessage: String? = null,
         val appCheckToken: String? = null,
         val projectId: String = "",

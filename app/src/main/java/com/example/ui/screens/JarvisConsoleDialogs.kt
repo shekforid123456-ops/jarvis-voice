@@ -53,6 +53,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,7 +87,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
 import com.example.actions.DocumentExportFormat
+import com.example.actions.DocumentFontCatalog
+import com.example.actions.PaperStylePreset
 import com.example.ui.JarvisTab
 import com.example.ui.JarvisUiState
 import com.example.voice.VoicePipeline
@@ -143,7 +147,8 @@ fun QuickControlsSheetDialog(
             )
         },
         title = {
-            Text(if (isBn) "জার্ভিস সিস্টেম মেনু" else "Jarvis System Menu")
+            val botName = uiState.preferences.effectiveAssistantName(isBn)
+            Text(if (isBn) "$botName সিস্টেম মেনু" else "$botName System Menu")
         },
         text = {
             Column(
@@ -177,7 +182,7 @@ fun QuickControlsSheetDialog(
                     )
                     SystemNavTile(
                         icon = Icons.Rounded.MarkEmailUnread,
-                        title = if (isBn) "কল ও SMS" else "Call & SMS",
+                        title = if (isBn) "কল ও মেসেজ" else "Calls & Chats",
                         subtitle = if (uiState.unreadCount > 0) {
                             if (isBn) "${uiState.unreadCount} নতুন" else "${uiState.unreadCount} new"
                         } else {
@@ -283,9 +288,9 @@ fun QuickControlsSheetDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (uiState.isNotificationAccessEnabled) {
-                                    if (isBn) "কল ও SMS লিসেনার চালু" else "Call & SMS Listener Active"
+                                    if (isBn) "ফোন কল ও মেসেজ লিসেনার চালু" else "Calls & Social Chats Active"
                                 } else {
-                                    if (isBn) "কল/SMS অনুমতি দিন" else "Enable Call & SMS Access"
+                                    if (isBn) "ফোন কল ও মেসেজ অনুমতি দিন" else "Enable Calls & Chat Access"
                                 },
                                 style = MaterialTheme.typography.labelLarge
                             )
@@ -293,7 +298,7 @@ fun QuickControlsSheetDialog(
                                 text = if (uiState.unreadCount > 0) {
                                     if (isBn) "${uiState.unreadCount}টি অপঠিত বার্তা" else "${uiState.unreadCount} unread items"
                                 } else {
-                                    if (isBn) "ইনকামিং ও আউটগোয়িং সক্রিয়" else "Live alerts & replies ready"
+                                    if (isBn) "ফোন কল + WhatsApp/Messenger/imo" else "Phone Calls + WhatsApp/Messenger/imo"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -647,6 +652,10 @@ internal fun EditPaperPromptDialog(
 internal fun DocumentStudioDialog(
     isBn: Boolean,
     hasAttachment: Boolean,
+    selectedFontId: String = "AUTO",
+    selectedPresetId: String = "AUTO",
+    onSelectFontId: (String) -> Unit = {},
+    onSelectPresetId: (String) -> Unit = {},
     onPickFileToConvert: () -> Unit,
     onAttachPhotoAndEdit: () -> Unit,
     onRunCommand: (String) -> Unit,
@@ -654,6 +663,9 @@ internal fun DocumentStudioDialog(
     onClearChat: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val activePreset = remember(selectedPresetId) { PaperStylePreset.fromId(selectedPresetId) }
+    val activeFont = remember(selectedFontId) { DocumentFontCatalog.findFont(selectedFontId) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -669,13 +681,97 @@ internal fun DocumentStudioDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (isBn) {
+                                "কাগজের ধরন ও ফন্ট (${activeFont.wordFontName}):"
+                            } else {
+                                "Paper Template & Font (${activeFont.wordFontName}):"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        Text(
+                            text = if (isBn) {
+                                "কাগজের ডিজাইন (সরকারি / স্কুল-কলেজ / দলিল):"
+                            } else {
+                                "Paper Style Preset:"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PaperStylePreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = activePreset == preset,
+                                    onClick = { onSelectPresetId(preset.id) },
+                                    label = {
+                                        Text(
+                                            text = if (isBn) preset.labelBn else preset.labelEn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("paper_preset_chip_${preset.id.lowercase()}")
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = if (isBn) {
+                                "ফন্ট (Nikosh, SutonnyMJ, Kalpurush, Times, বাংলা সেরিফ):"
+                            } else {
+                                "Document Font (Bangla & Official):"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DocumentFontCatalog.allFonts.forEach { fontOpt ->
+                                FilterChip(
+                                    selected = activeFont.id.equals(fontOpt.id, ignoreCase = true),
+                                    onClick = { onSelectFontId(fontOpt.id) },
+                                    label = {
+                                        Text(
+                                            text = if (isBn) fontOpt.labelBn else fontOpt.labelEn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("doc_font_chip_${fontOpt.id.lowercase().replace(' ', '_')}")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
                     text = if (isBn) {
-                        "ফাইল/PDF/ছবি রূপান্তর ও সরকারি বা অফিসিয়াল কাগজ এডিট:"
+                        "ফাইল/PDF/ছবি রূপান্তর ও সরকারি বা স্কুল-কলেজ কাগজ এডিট:"
                     } else {
                         "Convert files/PDF/photos or edit official documents:"
                     },
@@ -686,9 +782,9 @@ internal fun DocumentStudioDialog(
                 StudioActionRow(
                     icon = Icons.Rounded.AttachFile,
                     title = if (isBn) {
-                        "যেকোনো ফাইল / PDF / ছবি → Word, Excel ও PDF"
+                        "যেকোনো ফাইল / Word / PDF / ছবি → Word, Excel ও PDF"
                     } else {
-                        "Any File / PDF / Photo → Word, Excel & PDF"
+                        "Any File / Word / PDF / Photo → Word, Excel & PDF"
                     },
                     onClick = onPickFileToConvert
                 )
@@ -696,7 +792,7 @@ internal fun DocumentStudioDialog(
                 StudioActionRow(
                     icon = Icons.Rounded.AddPhotoAlternate,
                     title = if (isBn) {
-                        if (hasAttachment) "সংযুক্ত কাগজের নাম/ঠিকানা এডিট করুন" else "কাগজ বা অফিসিয়াল ডকুমেন্টের ছবি এডিট করুন"
+                        if (hasAttachment) "সংযুক্ত কাগজ/ফাইলের নাম ও তথ্য এডিট করুন" else "যেকোনো কাগজ বা সার্টিফিকেটের ছবি এডিট / Word করুন"
                     } else {
                         "Edit Paper / Official Document Photo"
                     },
@@ -705,11 +801,22 @@ internal fun DocumentStudioDialog(
 
                 StudioActionRow(
                     icon = Icons.Rounded.Description,
-                    title = if (isBn) "অফিসিয়াল ছুটির আবেদনপত্র → Word (.docx)" else "Draft Official Leave Letter → Word",
+                    title = if (isBn) "সরকারি অফিসিয়াল নোটিশ / চিঠি → Word (.docx)" else "Govt Official Notice / Letter → Word",
                     onClick = {
                         onRunCommand(
-                            if (isBn) "একটি আনুষ্ঠানিক অফিসিয়াল ছুটির আবেদনপত্র বাংলায় লিখে Microsoft Word ফাইল করে দাও।"
-                            else "Write a formal office leave application and export it as a Microsoft Word file."
+                            if (isBn) "সরকারি অফিসিয়াল ফরম্যাটে একটি পূর্ণাঙ্গ নোটিশ ও অফিস আদেশ বাংলায় লিখে Microsoft Word (.docx) ফাইল বানিয়ে দাও।"
+                            else "Write a formal government official notice and export it as a Microsoft Word (.docx) file."
+                        )
+                    }
+                )
+
+                StudioActionRow(
+                    icon = Icons.Rounded.Description,
+                    title = if (isBn) "স্কুল / কলেজের প্রত্যয়ন বা প্রশংসাপত্র → Word (.docx)" else "School / College Testimonial → Word",
+                    onClick = {
+                        onRunCommand(
+                            if (isBn) "স্কুল ও কলেজের আনুষ্ঠানিক ফরম্যাটে একটি প্রশংসাপত্র ও ছুটির আবেদনপত্র লিখে Microsoft Word (.docx) ফাইল বানিয়ে দাও।"
+                            else "Write a school/college testimonial and official application and export it as a Microsoft Word (.docx) file."
                         )
                     }
                 )
@@ -726,11 +833,22 @@ internal fun DocumentStudioDialog(
                 )
 
                 StudioActionRow(
-                    icon = Icons.Rounded.PictureAsPdf,
-                    title = if (isBn) "অফিসিয়াল চিঠি / প্রত্যয়নপত্র → PDF" else "Draft Official Notice / Letter → PDF",
+                    icon = Icons.Rounded.Description,
+                    title = if (isBn) "চুক্তিপত্র / দলিল বা হলফনামা খসড়া → Word (.docx)" else "Legal Agreement / Deed Draft → Word",
                     onClick = {
                         onRunCommand(
-                            if (isBn) "একটি সুন্দর অফিসিয়াল প্রত্যয়নপত্র বা নোটিশ বাংলায় লিখে PDF ফাইল বানিয়ে দাও।"
+                            if (isBn) "সরকারি ও আদালতের নিয়ম অনুযায়ী একটি সুন্দর চুক্তিপত্র বা হলফনামার খসড়া বাংলায় লিখে Microsoft Word (.docx) ফাইল বানিয়ে দাও।"
+                            else "Draft a formal legal agreement template and export it as Microsoft Word (.docx)."
+                        )
+                    }
+                )
+
+                StudioActionRow(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    title = if (isBn) "অফিসিয়াল চিঠি / সনদ / আবেদন → PDF (.pdf)" else "Draft Official Notice / Letter → PDF",
+                    onClick = {
+                        onRunCommand(
+                            if (isBn) "একটি সুন্দর অফিসিয়াল প্রত্যয়নপত্র বা নোটিশ বাংলায় লিখে নির্ধারিত ফন্টে PDF ফাইল বানিয়ে দাও।"
                             else "Write a formal certificate or official notice and export it as PDF."
                         )
                     }
@@ -738,7 +856,7 @@ internal fun DocumentStudioDialog(
 
                 StudioActionRow(
                     icon = Icons.Rounded.TableChart,
-                    title = if (isBn) "মাসিক হিসাব / খরচের তালিকা → Excel (.xlsx)" else "Expense / Inventory Sheet → Excel",
+                    title = if (isBn) "মাসিক হিসাব / পরীক্ষার মার্কশিট → Excel (.xlsx)" else "Expense / Marksheet Sheet → Excel",
                     onClick = {
                         onRunCommand(
                             if (isBn) "একটি সুন্দর মাসিক খরচ ও হিসাবের টেবিল বানিয়ে Microsoft Excel (.xlsx) ফাইল করে দাও।"

@@ -61,6 +61,13 @@ object NotificationReplyStore {
         val pkg = sbn.packageName ?: return
         if (pkg == context.packageName) return
 
+        val appLabel = runCatching {
+            val info = context.packageManager.getApplicationInfo(pkg, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        }.getOrElse { pkg.substringAfterLast('.') }
+
+        if (!NotificationClassifier.isTrackedSocialMessagingPackage(pkg, appLabel)) return
+
         val replyAction = findReplyAction(notification) ?: return
         val inputs = replyAction.remoteInputs?.filterNotNull().orEmpty()
         val intent = replyAction.actionIntent ?: return
@@ -75,11 +82,6 @@ object NotificationReplyStore {
         val body = bigText.ifEmpty { normalText }
 
         if (rawTitle.isBlank()) return
-
-        val appLabel = runCatching {
-            val info = context.packageManager.getApplicationInfo(pkg, 0)
-            context.packageManager.getApplicationLabel(info).toString()
-        }.getOrElse { pkg.substringAfterLast('.') }
 
         val target = ReplyTarget(
             notificationKey = sbn.key,
@@ -162,6 +164,10 @@ object NotificationReplyStore {
         return findBestTarget(platformHint, recipientQuery) != null
     }
 
+    fun findMatchedSenderName(platformHint: String, recipientQuery: String): String? {
+        return findBestTarget(platformHint, recipientQuery)?.senderName
+    }
+
     private fun findBestTarget(platformHint: String, recipientQuery: String): ReplyTarget? {
         val snapshot = synchronized(lock) {
             targetsByKey.values.toList().reversed()
@@ -183,10 +189,15 @@ object NotificationReplyStore {
             return platformFiltered.firstOrNull()
         }
 
-        return platformFiltered.firstOrNull { normalizeSender(it.senderName) == cleanRecipient }
-            ?: platformFiltered.firstOrNull { normalizeSender(it.senderName).contains(cleanRecipient) }
-            ?: platformFiltered.firstOrNull { cleanRecipient.contains(normalizeSender(it.senderName)) }
-            ?: platformFiltered.firstOrNull { phoneticNameMatches(it.senderName, recipientQuery) }
+        return platformFiltered
+            .asSequence()
+            .mapNotNull { target ->
+                val score = scoreRecipientMatch(target.senderName, recipientQuery)
+                if (score > 0) target to score else null
+            }
+            .sortedByDescending { it.second }
+            .firstOrNull()
+            ?.first
     }
 
     private fun matchesPlatform(target: ReplyTarget, hint: String): Boolean {
@@ -217,37 +228,118 @@ object NotificationReplyStore {
     private fun normalizeSender(raw: String): String {
         return raw.trim()
             .replace(Regex("""\(\d+\s*(messages?|বার্তা|মেসেজ)\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
             .trim()
             .lowercase(Locale.ROOT)
     }
 
     /**
      * Checks whether a candidate contact/sender name matches a user query across scripts
-     * (e.g. Bengali "অনু" <-> English "Anu" / "Onu" / "Anu Akter", "রহিম" <-> "Rahim").
+     * (e.g. Bengali "শেখ ফরিদ এ" <-> "Shekhforid A", "রিপা আপু" <-> "ripa appu", "অনু" <-> "Anu").
      */
     fun phoneticNameMatches(candidate: String, query: String): Boolean {
+        return scoreRecipientMatch(candidate, query) > 0
+    }
+
+    /**
+     * Returns a 0..100 match confidence score between a saved/notification name and a query.
+     * Higher scores represent stricter matches so callers always pick the strongest contact candidate.
+     */
+    fun scoreRecipientMatch(candidate: String, query: String): Int {
         val cleanCand = cleanRecipientQuery(candidate)
         val cleanQuery = cleanRecipientQuery(query)
-        if (cleanCand.isBlank() || cleanQuery.isBlank()) return false
-        if (cleanCand == cleanQuery || cleanCand.contains(cleanQuery) || cleanQuery.contains(cleanCand)) {
-            return true
+        if (cleanCand.isBlank() || cleanQuery.isBlank()) return 0
+
+        if (cleanCand == cleanQuery) return 100
+
+        val coreCand = stripHonorificsAndTitles(cleanCand)
+        val coreQuery = stripHonorificsAndTitles(cleanQuery)
+        if (coreCand.isNotBlank() && coreCand == coreQuery) return 94
+
+        if (cleanQuery.length >= 3 && cleanCand.contains(cleanQuery)) return 88
+        if (coreQuery.length >= 3 && coreCand.contains(coreQuery)) return 84
+        if (coreCand.length >= 3 && coreQuery.contains(coreCand)) return 82
+
+        val candVariants = phoneticVariants(cleanCand) +
+            if (coreCand.isNotBlank() && coreCand != cleanCand) phoneticVariants(coreCand) else emptySet()
+        val queryVariants = phoneticVariants(cleanQuery) +
+            if (coreQuery.isNotBlank() && coreQuery != cleanQuery) phoneticVariants(coreQuery) else emptySet()
+
+        if (candVariants.any { cv -> cv.length >= 2 && cv in queryVariants }) {
+            return 86
         }
 
-        val candVariants = phoneticVariants(cleanCand)
-        val queryVariants = phoneticVariants(cleanQuery)
-        if (candVariants.any { cv -> queryVariants.any { qv -> cv == qv || cv.contains(qv) || qv.contains(cv) } }) {
-            return true
+        // Consonant-skeleton matching catches Bengali/English vowel variation
+        // (e.g. "শেখ ফরিদ" <-> "Shekhforid A" / "Sheikh Farid", "রহিম" <-> "Rahim", "করিম" <-> "Karim").
+        val candSkeletons = candVariants.map { consonantSkeleton(it) }.filter { it.length >= 3 }.toSet()
+        val querySkeletons = queryVariants.map { consonantSkeleton(it) }.filter { it.length >= 3 }.toSet()
+        if (candSkeletons.any { cs -> cs in querySkeletons }) {
+            return 80
+        }
+        if (candSkeletons.any { cs -> querySkeletons.any { qs -> cs.length >= 4 && (cs.startsWith(qs) || qs.startsWith(cs)) } }) {
+            return 74
         }
 
-        val candTokens = cleanCand.split(Regex("\\s+")).filter { it.length >= 2 }
-        val queryTokens = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
-        for (qt in queryTokens) {
-            val qtVars = phoneticVariants(qt)
-            for (ct in candTokens) {
-                val ctVars = phoneticVariants(ct)
-                if (qtVars.any { qv -> ctVars.any { cv -> qv == cv || (qv.length >= 3 && cv.startsWith(qv)) || (cv.length >= 3 && qv.startsWith(cv)) } }) {
-                    return true
+        // Multi-token coverage: e.g. "শেখ ফরিদ" -> tokens ["শেখ", "ফরিদ"] matched inside "Shekhforid A" or "Sheikh Farid"
+        val candTokens = (cleanCand.split(Regex("\\s+")) + coreCand.split(Regex("\\s+")))
+            .map { it.trim() }.filter { it.length >= 2 }.distinct()
+        val queryTokens = (coreQuery.split(Regex("\\s+")).filter { it.length >= 2 })
+            .ifEmpty { cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 } }
+            .distinct()
+
+        if (queryTokens.isNotEmpty() && candTokens.isNotEmpty()) {
+            val matchedTokens = queryTokens.count { qt ->
+                val qtVars = phoneticVariants(qt)
+                candTokens.any { ct ->
+                    val ctVars = phoneticVariants(ct)
+                    tokensMatchPhonetically(qtVars, ctVars)
+                } || candVariants.any { cv ->
+                    qtVars.any { qv -> qv.length >= 3 && cv.contains(qv) }
                 }
+            }
+            if (matchedTokens == queryTokens.size && queryTokens.size >= 2) {
+                return 76
+            }
+            if (matchedTokens >= 1 && queryTokens.size == 1 && queryTokens[0].length >= 3) {
+                return 64
+            }
+        }
+
+        // Prefix or contained full phonetic string (min 3 chars to prevent single-letter false positives)
+        if (candVariants.any { cv ->
+                queryVariants.any { qv ->
+                    qv.length >= 3 && cv.length >= 3 && (cv.contains(qv) || qv.contains(cv))
+                }
+            }
+        ) {
+            return 60
+        }
+
+        // Fuzzy phonetic distance for minor STT / spelling typos (e.g. "Shekforid" vs "Shekhforid")
+        for (qv in queryVariants) {
+            if (qv.length < 4) continue
+            for (cv in candVariants) {
+                if (cv.length < 4) continue
+                val maxDist = if (minOf(qv.length, cv.length) >= 7) 2 else 1
+                if (levenshteinDistance(qv, cv) <= maxDist) {
+                    return 52
+                }
+            }
+        }
+        return 0
+    }
+
+    private fun tokensMatchPhonetically(qtVars: Set<String>, ctVars: Set<String>): Boolean {
+        for (qv in qtVars) {
+            if (qv.length < 2) continue
+            val qSkel = consonantSkeleton(qv)
+            for (cv in ctVars) {
+                if (cv.length < 2) continue
+                if (qv == cv) return true
+                if (qv.length >= 3 && cv.length >= 3 && (cv.startsWith(qv) || qv.startsWith(cv))) return true
+                val cSkel = consonantSkeleton(cv)
+                if (qSkel.length >= 3 && qSkel == cSkel) return true
+                if (minOf(qv.length, cv.length) >= 4 && levenshteinDistance(qv, cv) <= 1) return true
             }
         }
         return false
@@ -256,15 +348,85 @@ object NotificationReplyStore {
     fun cleanRecipientQuery(raw: String): String {
         var s = raw.trim()
             .replace(Regex("""\(\d+\s*(messages?|বার্তা|মেসেজ)\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^[“"'(\[]+|[”"')\]।,!?।.:;]+$"""), "")
+            .replace(Regex("""\s+"""), " ")
             .lowercase(Locale.ROOT)
             .trim()
-        val suffixes = listOf("-কে", "কে", "-এর", "এর", "-এ", " ভাই", " আপা", " স্যার", " ম্যাম", " bhai", " apa")
-        for (suffix in suffixes) {
-            if (s.endsWith(suffix) && s.length > suffix.length + 1) {
-                s = s.removeSuffix(suffix).trim()
+
+        val postpositionsAndFillers = listOf(
+            " নামের লোককে", " নামের লোক", " নামের মানুষ", " নামের", " নামে", " নাম",
+            "-কে", "-এর", "-রে", "-এ", "-তে",
+            " কে", " এর", " রে", " এ", " তে",
+            "কে", "এর", "রে"
+        )
+        var changed = true
+        while (changed && s.length > 2) {
+            changed = false
+            for (suffix in postpositionsAndFillers) {
+                if (s.endsWith(suffix) && s.length > suffix.length + 1) {
+                    s = s.removeSuffix(suffix).trimEnd('-', ' ', '.', ',').trim()
+                    changed = true
+                    break
+                }
             }
         }
         return s
+    }
+
+    fun stripHonorificsAndTitles(cleanLower: String): String {
+        var s = cleanLower.trim()
+        if (s.isEmpty()) return s
+
+        val prefixes = listOf(
+            "md. ", "md ", "mohammad ", "muhammad ", "mohammed ", "mst. ", "mst ",
+            "মোঃ ", "মো. ", "মোহাম্মদ ", "মোছাম্মৎ ", "জনাব ", "mr. ", "mr ", "mrs. ", "mrs ", "ms. ", "ms "
+        )
+        for (prefix in prefixes) {
+            if (s.startsWith(prefix) && s.length > prefix.length + 1) {
+                s = s.removePrefix(prefix).trim()
+                break
+            }
+        }
+
+        val honorificSuffixes = listOf(
+            " ভাইয়া", " ভাইয়া", " ভাইজান", " ভায়া", " ভাই",
+            " আপু", " আপা", " আপি", " দাদা", " দিদি", " স্যার", " ম্যাম", " সাহেব", " বস",
+            " bhaiya", " vaiya", " bhai", " vai", " appu", " apu", " apa",
+            " dada", " didi", " sir", " madam", " ma'am", " shaheb", " boss", " bro",
+            "ভাই", "আপু", "আপা"
+        )
+        var changed = true
+        while (changed && s.length > 2) {
+            changed = false
+            for (suffix in honorificSuffixes) {
+                if (s.endsWith(suffix) && s.length > suffix.length + 1) {
+                    s = s.removeSuffix(suffix).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        return s
+    }
+
+    /**
+     * Converts a Bengali (or mixed) recipient query into a clean title-cased English Romanization
+     * when no direct contact match exists yet.
+     */
+    fun transliterateToCleanEnglishName(raw: String): String {
+        val cleaned = cleanRecipientQuery(raw)
+        if (cleaned.isBlank()) return raw.trim()
+        val roman = if (cleaned.any { it in '\u0980'..'\u09FF' }) {
+            transliterateBengali(cleaned, oInitialAsA = false)
+        } else {
+            cleaned
+        }
+        return roman.split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { ch -> ch.titlecase(Locale.US) }
+            }
+            .ifBlank { raw.trim() }
     }
 
     fun phoneticVariants(input: String): Set<String> {
@@ -273,7 +435,10 @@ object NotificationReplyStore {
 
         val hasBengali = clean.any { it in '\u0980'..'\u09FF' }
         val rawForms = if (hasBengali) {
-            listOf(transliterateBengali(clean, oInitialAsA = false), transliterateBengali(clean, oInitialAsA = true))
+            listOf(
+                transliterateBengali(clean, oInitialAsA = false),
+                transliterateBengali(clean, oInitialAsA = true)
+            )
         } else {
             listOf(clean)
         }
@@ -286,12 +451,22 @@ object NotificationReplyStore {
                 val noA = norm.replace("a", "").takeIf { it.length >= 2 }
                 if (noA != null) results.add(noA)
             }
+            // Handle trailing single-letter initials in saved contacts like "Shekhforid A" -> "Shekhforid"
+            val parts = form.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (parts.size >= 2 && parts.last().length == 1) {
+                val withoutInitial = normalizePhoneticSkeleton(parts.dropLast(1).joinToString(" "))
+                if (withoutInitial.length >= 2) results.add(withoutInitial)
+            }
         }
         return results
     }
 
     private fun normalizePhoneticSkeleton(roman: String): String {
-        var s = roman.lowercase(Locale.ROOT)
+        val s = roman.lowercase(Locale.ROOT)
+            .replace("sheikh", "sek")
+            .replace("shaikh", "sek")
+            .replace("shekh", "sek")
+            .replace("syed", "said")
             .replace("ph", "f")
             .replace("bh", "v")
             .replace("chh", "c")
@@ -302,25 +477,67 @@ object NotificationReplyStore {
             .replace("th", "t")
             .replace("dh", "d")
             .replace("jh", "j")
+            .replace("rh", "r")
             .replace("z", "j")
             .replace("q", "k")
             .replace("w", "o")
+            .replace("v", "v")
             .replace("y", "i")
             .replace("ee", "i")
             .replace("oo", "u")
             .replace("ou", "o")
             .replace("au", "o")
+            .replace("ei", "e")
+            .replace("ai", "e")
             .replace("aa", "a")
             .replace(Regex("[^a-z0-9+]"), "")
-        // Collapse repeated consecutive characters (e.g. "abbu" -> "abu")
+
         val sb = StringBuilder(s.length)
         for (ch in s) {
             if (sb.isEmpty() || sb[sb.length - 1] != ch) {
                 sb.append(ch)
             }
         }
-        s = sb.toString()
-        return s
+        return sb.toString()
+    }
+
+    private fun consonantSkeleton(phoneticRoman: String): String {
+        if (phoneticRoman.isEmpty()) return ""
+        val sb = StringBuilder(phoneticRoman.length)
+        if (phoneticRoman[0] in setOf('a', 'e', 'i', 'o', 'u')) {
+            sb.append('@')
+        }
+        for (ch in phoneticRoman) {
+            if (ch !in setOf('a', 'e', 'i', 'o', 'u')) {
+                if (sb.isEmpty() || sb[sb.length - 1] != ch) {
+                    sb.append(ch)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in a.indices) {
+            curr[0] = i + 1
+            for (j in b.indices) {
+                val cost = if (a[i] == b[j]) 0 else 1
+                curr[j + 1] = minOf(
+                    curr[j] + 1,
+                    prev[j + 1] + 1,
+                    prev[j] + cost
+                )
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[b.length]
     }
 
     private fun transliterateBengali(text: String, oInitialAsA: Boolean): String {
@@ -329,6 +546,20 @@ object NotificationReplyStore {
         while (i < text.length) {
             val ch = text[i]
             val next = text.getOrNull(i + 1)
+            val next2 = text.getOrNull(i + 2)
+
+            // Conjuncts: ক্ষ (ksh/kh) and জ্ঞ (gg)
+            if (ch == 'ক' && next == '্' && next2 == 'ষ') {
+                out.append(if (i == 0 || text.getOrNull(i - 1)?.isWhitespace() == true) "kh" else "kkh")
+                i += 3
+                continue
+            }
+            if (ch == 'জ' && next == '্' && next2 == 'ঞ') {
+                out.append("gg")
+                i += 3
+                continue
+            }
+
             when (ch) {
                 'অ' -> out.append(if (oInitialAsA) "a" else "o")
                 'আ', 'া' -> out.append("a")
@@ -342,7 +573,14 @@ object NotificationReplyStore {
                 'ং' -> out.append("ng")
                 'ঃ' -> Unit
                 'ঁ' -> Unit
-                '্' -> Unit
+                '্' -> {
+                    // ba-phala (্ব) after consonant is often silent in BD pronunciation (e.g. স্বপন -> shopon)
+                    if (next == 'ব' && i > 0) {
+                        out.append("o")
+                        i += 2
+                        continue
+                    }
+                }
                 'ৎ' -> out.append("t")
                 else -> {
                     val cons = BENGALI_CONSONANTS[ch]

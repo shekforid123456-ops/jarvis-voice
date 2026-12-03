@@ -118,7 +118,7 @@ fun InboxBriefingScreen(
         ) {
             Column {
                 Text(
-                    text = if (isBn) "আগত ও প্রেরিত কল / SMS" else "Calls & Messages",
+                    text = if (isBn) "ফোন কল ও মেসেজ (WhatsApp/Messenger/imo)" else "Calls & Chats (WhatsApp/Messenger/imo)",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -184,7 +184,7 @@ fun InboxBriefingScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = if (isBn) "ফোন ও SMS আসল নাকি গেল তা ধরতে এটি চালু করুন।" else "Enable access so Jarvis captures incoming/outgoing calls & SMS.",
+                            text = if (isBn) "ফোন কল এবং WhatsApp, Messenger ও imo মেসেজ ধরতে এটি চালু করুন।" else "Enable access so Jarvis captures Phone Calls plus WhatsApp, Messenger & imo.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -226,7 +226,7 @@ fun InboxBriefingScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (isBn) "কল/SMS আসলে বা গেলে জার্ভিস মুখে জানাবে" else "Jarvis announces incoming/outgoing alerts",
+                                text = if (isBn) "ফোন কল ও WhatsApp, Messenger, imo এলে জানাবে" else "Jarvis announces Phone Calls & WhatsApp/Messenger/imo",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -254,7 +254,7 @@ fun InboxBriefingScreen(
                             Text(if (isBn) "টেস্ট কল" else "Test Call")
                         }
                         OutlinedButton(
-                            onClick = { onSendSelfTest(EventType.SMS) },
+                            onClick = { onSendSelfTest(EventType.MESSAGE) },
                             modifier = Modifier
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
@@ -262,7 +262,7 @@ fun InboxBriefingScreen(
                         ) {
                             Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isBn) "টেস্ট SMS" else "Test SMS")
+                            Text(if (isBn) "টেস্ট মেসেজ" else "Test Chat")
                         }
                     }
                 }
@@ -328,7 +328,7 @@ fun InboxBriefingScreen(
                     )
                     Text(
                         text = if (isBn) {
-                            "Notification Access চালু থাকলে কল আসল না গেল এবং SMS আসল না গেল সব এখানে জমা হবে।"
+                            "Notification Access চালু থাকলে আপনার ফোন কল এবং WhatsApp, Messenger ও imo মেসেজ এখানে জমা হবে।"
                         } else stringResource(R.string.inbox_empty_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

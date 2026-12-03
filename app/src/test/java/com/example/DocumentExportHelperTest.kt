@@ -2,6 +2,7 @@ package com.example
 
 import com.example.actions.DocumentExportHelper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -206,5 +207,54 @@ class DocumentExportHelperTest {
         val pgBdrIdx = docXml.indexOf("<w:pgBorders", sectIdx)
         assertTrue(pgSzIdx in (sectIdx + 1) until pgMarIdx)
         assertTrue(pgMarIdx < pgBdrIdx)
+        assertFalse("Adjacent </w:tbl><w:tbl> breaks mobile OOXML parsers", docXml.contains("</w:tbl><w:tbl>"))
+        assertFalse("</w:tbl> must never immediately precede <w:sectPr>", docXml.contains("</w:tbl><w:sectPr>"))
+        assertTrue(docXml.contains("""w:val="none" w:sz="0" w:space="0" w:color="auto""""))
+    }
+
+    @Test
+    fun documentFontCatalog_supportsGovtSchoolCollegeAndBanglaFontsInWordAndExtraction() {
+        val fonts = com.example.actions.DocumentFontCatalog.allFonts.map { it.wordFontName }
+        assertTrue(fonts.contains("Nikosh"))
+        assertTrue(fonts.contains("SutonnyMJ"))
+        assertTrue(fonts.contains("Kalpurush"))
+        assertTrue(fonts.contains("SolaimanLipi"))
+        assertTrue(fonts.contains("Times New Roman"))
+        assertTrue(fonts.contains("Noto Serif Bengali"))
+
+        val overridden = com.example.actions.DocumentFontCatalog.applyUserOverrides(
+            base = com.example.actions.DocxDesignOptions(),
+            fontId = "Nikosh",
+            presetId = "GOVT_OFFICIAL"
+        )
+        assertEquals("Nikosh", overridden.fontFamily)
+        assertEquals("0F766E", overridden.accentHex)
+        assertEquals("double", overridden.borderStyle)
+
+        val docx = DocumentExportHelper.buildDocxBytes(
+            title = "সরকারি অফিস আদেশ",
+            bodyText = "বিবরণ | সংখ্যা\nপ্রাথমিক বিদ্যালয় | ১২টি",
+            designOptions = overridden
+        )
+        val entries = mutableMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(docx)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zip.readBytes()
+                entry = zip.nextEntry
+            }
+        }
+        val fontTable = entries.getValue("word/fontTable.xml").toString(Charsets.UTF_8)
+        assertTrue(fontTable.contains("""w:name="Nikosh""""))
+        assertTrue(fontTable.contains("""w:name="SutonnyMJ""""))
+        assertTrue(fontTable.contains("""w:name="Kalpurush""""))
+
+        val docXml = entries.getValue("word/document.xml").toString(Charsets.UTF_8)
+        assertTrue(docXml.contains("""w:cs="Nikosh""""))
+
+        val extracted = DocumentExportHelper.extractDocxText(docx)
+        assertTrue(extracted.contains("সরকারি অফিস আদেশ"))
+        assertTrue(extracted.contains("বিবরণ | সংখ্যা"))
+        assertTrue(extracted.contains("প্রাথমিক বিদ্যালয় | ১২টি"))
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
@@ -38,10 +40,16 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -71,11 +79,25 @@ fun ControlsScreen(
     onInstallBengaliVoice: () -> Unit,
     onSendSelfTest: (EventType) -> Unit,
     onCopyAppCheckToken: () -> Unit,
+    onShareAppCheckToken: () -> Unit = {},
     onOpenFirebaseAppCheck: () -> Unit,
+    onAssistantNameSave: (String) -> Unit = {},
+    onUserTitleSave: (String) -> Unit = {},
     onClearChatHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
+    val botName = uiState.preferences.effectiveAssistantName(isBn)
+    val userTitle = uiState.preferences.effectiveUserTitle(isBn)
+
+    var assistantNameDraft by remember { mutableStateOf(uiState.preferences.assistantName) }
+    var userTitleDraft by remember { mutableStateOf(uiState.preferences.userTitle) }
+    LaunchedEffect(uiState.preferences.assistantName) {
+        assistantNameDraft = uiState.preferences.assistantName
+    }
+    LaunchedEffect(uiState.preferences.userTitle) {
+        userTitleDraft = uiState.preferences.userTitle
+    }
 
     Column(
         modifier = modifier
@@ -100,6 +122,153 @@ fun ControlsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Badge,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isBn) "পরিচয় ও সম্বোধন (নাম ও ডাক)" else "Identity & Addressing",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isBn) {
+                            "সহকারীর নাম (যে নামে ডাকলে সাড়া দেবে)"
+                        } else {
+                            "Assistant Name (Custom Wake Name)"
+                        },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = assistantNameDraft,
+                            onValueChange = { assistantNameDraft = it.take(32) },
+                            singleLine = true,
+                            placeholder = {
+                                Text(if (isBn) "যেমন: অ্যালিসা / মিনা / জার্ভিস" else "e.g., Friday / Luna / Jarvis")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("input_assistant_name")
+                        )
+                        Button(
+                            onClick = { onAssistantNameSave(assistantNameDraft) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("save_assistant_name_button")
+                        ) {
+                            Text(if (isBn) "সেভ" else "Save")
+                        }
+                    }
+                    val botPresets = if (isBn) {
+                        listOf("" to "জার্ভিস (ডিফল্ট)", "অ্যালিসা" to "অ্যালিসা", "মিনা" to "মিনা", "রকি" to "রকি", "Friday" to "Friday")
+                    } else {
+                        listOf("" to "Jarvis (Default)", "Friday" to "Friday", "Luna" to "Luna", "Nova" to "Nova")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        botPresets.forEach { (presetValue, label) ->
+                            val isSelected = uiState.preferences.assistantName.equals(presetValue, ignoreCase = true)
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    assistantNameDraft = presetValue
+                                    onAssistantNameSave(presetValue)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isBn) {
+                            "আপনাকে কী বলে ডাকবে? (এখন: \"$userTitle\")"
+                        } else {
+                            "How should $botName address you? (Now: \"$userTitle\")"
+                        },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = userTitleDraft,
+                            onValueChange = { userTitleDraft = it.take(32) },
+                            singleLine = true,
+                            placeholder = {
+                                Text(if (isBn) "যেমন: বস / ভাই / স্যার / আপনার নাম" else "e.g., Boss / Sir / Friend")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("input_user_title")
+                        )
+                        Button(
+                            onClick = { onUserTitleSave(userTitleDraft) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("save_user_title_button")
+                        ) {
+                            Text(if (isBn) "সেভ" else "Save")
+                        }
+                    }
+                    val titlePresets = if (isBn) {
+                        listOf("" to "বস (ডিফল্ট)", "ভাই" to "ভাই", "স্যার" to "স্যার", "ম্যাম" to "ম্যাম", "বন্ধু" to "বন্ধু")
+                    } else {
+                        listOf("" to "Boss (Default)", "Sir" to "Sir", "Ma'am" to "Ma'am", "Friend" to "Friend")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        titlePresets.forEach { (presetValue, label) ->
+                            val isSelected = uiState.preferences.userTitle.equals(presetValue, ignoreCase = true)
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    userTitleDraft = presetValue
+                                    onUserTitleSave(presetValue)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = if (isBn) "আচরণ ও নিরাপত্তা" else "Assistant Behavior",
                     style = MaterialTheme.typography.titleMedium,
@@ -107,11 +276,11 @@ fun ControlsScreen(
                 )
 
                 SettingSwitchRow(
-                    title = if (isBn) "\"জার্ভিস\" বললেই সক্রিয় হবে" else "\"Jarvis\" Wake-Word Mode",
+                    title = if (isBn) "\"$botName\" বললেই সক্রিয় হবে" else "\"$botName\" Wake-Word Mode",
                     subtitle = if (isBn) {
-                        "আপনি \"জার্ভিস\" বললেই কথা শুরু করবে এবং থামতে না বলা পর্যন্ত কথা চালিয়ে যাবে।"
+                        "আপনি \"$botName\" বললেই কথা শুরু করবে এবং থামতে না বলা পর্যন্ত কথা চালিয়ে যাবে।"
                     } else {
-                        "Starts continuous voice conversation when you say \"Jarvis\" until you tell it to stop."
+                        "Starts continuous voice conversation when you say \"$botName\" until you tell it to stop."
                     },
                     checked = uiState.preferences.wakeWordEnabled,
                     onCheckedChange = onWakeWordChange,
@@ -121,9 +290,9 @@ fun ControlsScreen(
                 SettingSwitchRow(
                     title = if (isBn) "ফোন লক থাকলেও শুনবে" else "Listen When Phone Is Locked",
                     subtitle = if (isBn) {
-                        "চালু থাকলে অ্যাপ বন্ধ বা স্ক্রিন লক থাকলেও ব্যাকগ্রাউন্ড সার্ভিসের মাধ্যমে \"জার্ভিস\" শুনবে ও উত্তর দেবে।"
+                        "চালু থাকলে অ্যাপ বন্ধ বা স্ক্রিন লক থাকলেও ব্যাকগ্রাউন্ড সার্ভিসের মাধ্যমে \"$botName\" শুনবে ও উত্তর দেবে।"
                     } else {
-                        "Runs a foreground microphone service so Jarvis still hears and replies while screen is locked."
+                        "Runs a foreground microphone service so $botName still hears and replies while screen is locked."
                     },
                     checked = uiState.preferences.alwaysOnBackground,
                     onCheckedChange = onAlwaysOnChange,
@@ -133,9 +302,9 @@ fun ControlsScreen(
                 SettingSwitchRow(
                     title = if (isBn) "কাজ করার আগে অনুমতি নিন" else "Ask Before Acting",
                     subtitle = if (isBn) {
-                        "চালু থাকলে জার্ভিস নিজে থেকে কোনো মেসেজ পড়বে না বা কাজ করবে না—আগে আপনার অনুমতি নেবে।"
+                        "চালু থাকলে $botName নিজে থেকে কোনো মেসেজ পড়বে না বা কাজ করবে না—আগে আপনার অনুমতি নেবে।"
                     } else {
-                        "Jarvis always asks confirmation before reading messages or running actions."
+                        "$botName always asks confirmation before reading messages or running actions."
                     },
                     checked = uiState.preferences.askBeforeActing,
                     onCheckedChange = onAskBeforeActingChange,
@@ -157,7 +326,7 @@ fun ControlsScreen(
                 SettingSwitchRow(
                     title = if (isBn) "ভয়েস সেশনে মুখে উত্তর শোনানো" else "Speak Replies in Voice Chat",
                     subtitle = if (isBn) {
-                        "শুধু \"জার্ভিস\" বলে বা মাইকে কথা বললে মুখে উত্তর শোনাবে; টাইপ করলে শুধু লেখা আসবে।"
+                        "শুধু \"$botName\" বলে বা মাইকে কথা বললে মুখে উত্তর শোনাবে; টাইপ করলে শুধু লেখা আসবে।"
                     } else {
                         "Speaks aloud during voice conversations; typed questions always show text only."
                     },
@@ -167,11 +336,11 @@ fun ControlsScreen(
                 )
 
                 SettingSwitchRow(
-                    title = if (isBn) "কল ও SMS আসলে/গেলে ভয়েস অ্যালার্ট" else "Notification Mode Voice Alerts",
+                    title = if (isBn) "ফোন কল ও মেসেজ ভয়েস অ্যালার্ট" else "Notification Mode Voice Alerts",
                     subtitle = if (isBn) {
-                        "ফোন বা SMS আসলে কিংবা গেলে জার্ভিস সংক্ষেপে মুখে জানিয়ে দেবে।"
+                        "শুধু ফোন কল এবং WhatsApp, Messenger ও imo মেসেজ আসলে জার্ভিস মুখে জানিয়ে দেবে।"
                     } else {
-                        "Briefly announces incoming or outgoing calls and SMS."
+                        "Announces Phone Calls and WhatsApp, Messenger & imo messages."
                     },
                     checked = uiState.preferences.announceNotifications,
                     onCheckedChange = onAnnounceNotificationsChange,
@@ -206,7 +375,7 @@ fun ControlsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isBn) "জার্ভিসের কণ্ঠ (ছেলে / মেয়ে)" else "Jarvis Voice (Male / Female)",
+                            text = if (isBn) "${botName}-এর কণ্ঠ (ছেলে / মেয়ে)" else "$botName Voice (Male / Female)",
                             style = MaterialTheme.typography.bodyLarge
                         )
                         OutlinedButton(
@@ -226,7 +395,7 @@ fun ControlsScreen(
                         FilterChip(
                             selected = !isFemaleSelected,
                             onClick = {
-                                if (isFemaleSelected) onVoiceSelect("Charon")
+                                if (isFemaleSelected) onVoiceSelect("Charon") else onPreviewVoice()
                             },
                             label = { Text(if (isBn) "ছেলের কণ্ঠ (Male)" else "Male Voice") },
                             modifier = Modifier.testTag("voice_gender_male")
@@ -234,7 +403,7 @@ fun ControlsScreen(
                         FilterChip(
                             selected = isFemaleSelected,
                             onClick = {
-                                if (!isFemaleSelected) onVoiceSelect("Aoede")
+                                if (!isFemaleSelected) onVoiceSelect("Aoede") else onPreviewVoice()
                             },
                             label = { Text(if (isBn) "মেয়ের কণ্ঠ (Female)" else "Female Voice") },
                             modifier = Modifier.testTag("voice_gender_female")
@@ -326,7 +495,7 @@ fun ControlsScreen(
 
                 PermissionStatusRow(
                     icon = Icons.Rounded.NotificationsActive,
-                    title = if (isBn) "Notification Access (কল ও SMS)" else "Notification Access (Calls & SMS)",
+                    title = if (isBn) "Notification Access (ফোন কল ও মেসেজ)" else "Notification Access (Calls & Chats)",
                     granted = uiState.isNotificationAccessEnabled,
                     actionLabel = if (isBn) "সেটিংস" else "Settings",
                     onAction = onOpenNotificationSettings,
@@ -389,9 +558,9 @@ fun ControlsScreen(
                 }
                 Text(
                     text = if (isBn) {
-                        "Notification Access চালু করার পর ফোনে একটি টেস্ট কল বা টেস্ট SMS নোটিফিকেশন পাঠিয়ে পরীক্ষা করুন।"
+                        "Notification Access চালু করার পর ফোনে একটি টেস্ট কল বা টেস্ট মেসেজ নোটিফিকেশন পাঠিয়ে পরীক্ষা করুন।"
                     } else {
-                        "Post a local diagnostic notification to verify Notification Listener capture end-to-end."
+                        "Post a local diagnostic notification to verify Call & Social chat capture."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -412,7 +581,7 @@ fun ControlsScreen(
                         Text(if (isBn) "টেস্ট কল" else "Test Call")
                     }
                     OutlinedButton(
-                        onClick = { onSendSelfTest(EventType.SMS) },
+                        onClick = { onSendSelfTest(EventType.MESSAGE) },
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
@@ -420,7 +589,7 @@ fun ControlsScreen(
                     ) {
                         Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isBn) "টেস্ট SMS" else "Test SMS")
+                        Text(if (isBn) "টেস্ট মেসেজ" else "Test Chat")
                     }
                 }
             }
@@ -447,7 +616,7 @@ fun ControlsScreen(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = if (isBn) "জার্ভিস কী কী করতে পারে? (ট্যাপ করে চালান)" else "Try Jarvis Commands",
+                        text = if (isBn) "$botName কী কী করতে পারে? (ট্যাপ করে চালান)" else "Try $botName Commands",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -530,9 +699,9 @@ fun ControlsScreen(
                     }
                     Text(
                         text = if (isBn) {
-                            "ফোনে \"Firebase App Check token is invalid\" এড়াতে এই ডিবাগ টোকেনটি কপি করে Firebase Console > App Check > Manage debug tokens-এ একবার যোগ করুন:"
+                            "অন্য কারো ফোনে ইনস্টল করলে ওই ফোনে আপনার জিমেইল লগইন করার দরকার নেই। সেই ফোন থেকে \"টোকেন শেয়ার\" চেপে আপনার নিজের ফোনে পাঠান, তারপর আপনার নিজের ফোনের Firebase Console > App Check > Manage debug tokens-এ যোগ করলেই চলবে:"
                         } else {
-                            "Copy this debug token and add it once under Firebase Console > App Check > Manage debug tokens:"
+                            "If installing on someone else's phone, you don't need your Gmail signed in there. Tap Share Token to send this code to your own phone, then add it under Firebase Console > App Check > Manage debug tokens:"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -556,20 +725,31 @@ fun ControlsScreen(
                                 .testTag("controls_copy_appcheck_token")
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isBn) "টোকেন কপি" else "Copy Token")
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isBn) "কপি" else "Copy")
                         }
                         OutlinedButton(
-                            onClick = onOpenFirebaseAppCheck,
+                            onClick = onShareAppCheckToken,
                             modifier = Modifier
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
-                                .testTag("controls_open_firebase_appcheck")
+                                .testTag("controls_share_appcheck_token")
                         ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isBn) "Firebase খুলুন" else "Open Console")
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isBn) "টোকেন শেয়ার" else "Share")
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenFirebaseAppCheck,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("controls_open_firebase_appcheck")
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "আপনার নিজের ফোনে Firebase খুলুন" else "Open Firebase Console")
                     }
                 }
             }

@@ -90,30 +90,139 @@ class ExampleUnitTest {
         assertTrue(store.phoneticNameMatches("Rahim", "রহিম ভাই"))
         assertTrue(store.phoneticNameMatches("Karim", "করিম"))
         assertTrue(store.phoneticNameMatches("Shafiq", "শফিক"))
+        assertTrue(store.phoneticNameMatches("Shekhforid A", "শেখ ফরিদ এ"))
+        assertTrue(store.phoneticNameMatches("Shekhforid A", "শেখ ফরিদকে"))
+        assertTrue(store.phoneticNameMatches("ripa appu", "রিপা আপু"))
+        assertTrue(store.phoneticNameMatches("Easin Raj", "ইয়াসিন রাজ"))
+        assertTrue(store.phoneticNameMatches("Halim", "হালিমকে"))
+        assertTrue(store.phoneticNameMatches("Sima Amar Bon", "সীমা আমার বোন"))
+        assertTrue(store.phoneticNameMatches("জামাই", "জামাইয়ের"))
         assertFalse(store.phoneticNameMatches("Rahim", "অনু"))
+
+        val translit = store.transliterateToCleanEnglishName("শেখ ফরিদ এ-কে")
+        assertTrue("Expected English transliteration, got $translit", translit.contains("Shekh", ignoreCase = true) || translit.contains("Sheikh", ignoreCase = true))
     }
 
     @Test
-    fun notificationClassifier_detectsIncomingOutgoingCallsAndSms() {
-        val smsIn = com.example.service.NotificationClassifier.classifyRaw(
-            pkg = "com.google.android.apps.messaging",
-            category = "msg",
-            channelId = "incoming",
-            title = "Anu",
-            body = "বাসায় ফিরে এসো"
-        )
-        assertEquals(com.example.data.local.EventType.SMS, smsIn?.eventType)
-        assertEquals(com.example.service.NotificationDirection.INCOMING, smsIn?.direction)
+    fun whatsappNumberSanitizer_normalizesBangladeshNumbersAndRejectsShortCodes() {
+        assertEquals("8801708004627", com.example.actions.DeviceActionExecutor.sanitizeWhatsAppNumber("01708004627"))
+        assertEquals("8801708004627", com.example.actions.DeviceActionExecutor.sanitizeWhatsAppNumber("০১৭০৮০০৪৬২৭"))
+        assertEquals("8801614603753", com.example.actions.DeviceActionExecutor.sanitizeWhatsAppNumber("+880 1614-603753"))
+        assertEquals(null, com.example.actions.DeviceActionExecutor.sanitizeWhatsAppNumber("6666"))
+        assertEquals(null, com.example.actions.DeviceActionExecutor.sanitizeWhatsAppNumber("123"))
+    }
 
-        val callOut = com.example.service.NotificationClassifier.classifyRaw(
+    @Test
+    fun convertSpokenNumbersToDigits_convertsSpelledPhoneAndScaledNumbersWhileKeepingProse() {
+        val phoneSample = "বস, আপনার কন্টাক্ট লিস্টে জামাইয়ের নম্বরটি অর্থাৎ শূন্য এক সাত শূন্য আট শূন্য শূন্য চার ছয় দুই সাত সেভ করে নিন।"
+        val convertedPhone = com.example.ai.JarvisAiService.convertSpokenNumbersToDigits(phoneSample)
+        assertTrue("Expected 01708004627 in: $convertedPhone", convertedPhone.contains("01708004627"))
+
+        val doubleZero = com.example.ai.JarvisAiService.convertSpokenNumbersToDigits("কোড হলো ডাবল শূন্য সাত আট।")
+        assertTrue("Expected 0078 in: $doubleZero", doubleZero.contains("0078"))
+
+        val scaled = com.example.ai.JarvisAiService.convertSpokenNumbersToDigits("মোট এক লক্ষ বুদ্ধিমত্তা ও পাঁচশো টাকা, সাথে বত্রিশ শতাংশ ছাড়।")
+        assertTrue("Expected 100000 in: $scaled", scaled.contains("100000"))
+        assertTrue("Expected 500 in: $scaled", scaled.contains("500"))
+        assertTrue("Expected 32% in: $scaled", scaled.contains("32%"))
+
+        val prose = "একটি বই এবং একজন বন্ধু নিয়ে একসাথে চলো।"
+        assertEquals(prose, com.example.ai.JarvisAiService.convertSpokenNumbersToDigits(prose))
+    }
+
+    @Test
+    fun notificationClassifier_allowsOnlyPhoneCallsAndWhatsAppMessengerImoLive() {
+        val callIn = com.example.service.NotificationClassifier.classifyRaw(
             pkg = "com.google.android.dialer",
             category = "call",
-            channelId = "outgoing",
-            title = "Rahim",
-            body = "Dialing...",
-            isOngoing = true
+            channelId = "incoming",
+            title = "Shekhforid A",
+            body = "Incoming call",
+            hasIncomingCallActions = true
         )
-        assertEquals(com.example.data.local.EventType.CALL, callOut?.eventType)
-        assertEquals(com.example.service.NotificationDirection.OUTGOING, callOut?.direction)
+        assertEquals(com.example.data.local.EventType.CALL, callIn?.eventType)
+        assertTrue(
+            com.example.service.NotificationClassifier.isAllowedLiveNotification(
+                pkg = "com.google.android.dialer",
+                appLabel = "Phone",
+                eventType = com.example.data.local.EventType.CALL
+            )
+        )
+
+        assertTrue(com.example.service.NotificationClassifier.isTrackedSocialMessagingPackage("com.whatsapp", "WhatsApp"))
+        assertTrue(com.example.service.NotificationClassifier.isTrackedSocialMessagingPackage("com.facebook.orca", "Messenger"))
+        assertTrue(com.example.service.NotificationClassifier.isTrackedSocialMessagingPackage("com.imo.android.imoim", "imo"))
+        assertFalse(com.example.service.NotificationClassifier.isTrackedSocialMessagingPackage("org.telegram.messenger", "Telegram"))
+
+        assertFalse(
+            com.example.service.NotificationClassifier.isAllowedLiveNotification(
+                pkg = "com.google.android.apps.messaging",
+                appLabel = "Messages",
+                eventType = com.example.data.local.EventType.SMS,
+                isSelfTest = false
+            )
+        )
+        assertFalse(
+            com.example.service.NotificationClassifier.isAllowedLiveNotification(
+                pkg = "org.telegram.messenger",
+                appLabel = "Telegram",
+                eventType = com.example.data.local.EventType.MESSAGE,
+                isSelfTest = false
+            )
+        )
+        assertTrue(
+            com.example.service.NotificationClassifier.isAllowedLiveNotification(
+                pkg = "com.whatsapp",
+                appLabel = "WhatsApp",
+                eventType = com.example.data.local.EventType.MESSAGE,
+                isSelfTest = false
+            )
+        )
+    }
+
+    @Test
+    fun femaleVoiceCodeMatching_andAudioCueSynthesis_workReliably() {
+        assertTrue(VoicePipeline.matchesVoiceGenderCode("bn-bd-x-bnf#female_1-local", null, wantFemale = true))
+        assertTrue(VoicePipeline.matchesVoiceGenderCode("bn-in-x-bna-local", null, wantFemale = true))
+        assertTrue(VoicePipeline.matchesVoiceGenderCode("ben-bgd-f00", null, wantFemale = true))
+        assertFalse(VoicePipeline.matchesVoiceGenderCode("bn-bd-x-bnm#male_1-local", null, wantFemale = true))
+        assertTrue(VoicePipeline.matchesVoiceGenderCode("bn-bd-x-bnm#male_1-local", null, wantFemale = false))
+
+        val listenCue = VoicePipeline.synthesizeTwoToneCuePcm(659.25, 987.77)
+        val speakCue = VoicePipeline.synthesizeTwoToneCuePcm(622.25, 440.0)
+        assertTrue(listenCue.isNotEmpty())
+        assertTrue(speakCue.isNotEmpty())
+        assertFalse(listenCue.contentEquals(speakCue))
+
+        val longArticle = (1..25).joinToString(" ") { "অনুচ্ছেদ $it: এটি একটি দীর্ঘ বিস্তারিত প্রতিবেদন।" }
+        val neuralChunks = VoicePipeline.splitSpeechChunks(longArticle, maxChunkChars = 1050)
+        assertTrue(neuralChunks.isNotEmpty())
+        assertTrue(neuralChunks.joinToString(" ").contains("অনুচ্ছেদ 25:"))
+    }
+
+    @Test
+    fun customAssistantNameAndUserTitle_resolvePreferencesAndWakeWordExtraction() {
+        val defaultPrefs = com.example.data.preferences.JarvisPreferences()
+        assertEquals("জার্ভিস", defaultPrefs.effectiveAssistantName(isBn = true))
+        assertEquals("Jarvis", defaultPrefs.effectiveAssistantName(isBn = false))
+        assertEquals("বস", defaultPrefs.effectiveUserTitle(isBn = true))
+        assertEquals("Boss", defaultPrefs.effectiveUserTitle(isBn = false))
+        assertFalse(defaultPrefs.hasCustomAssistantName())
+        assertFalse(defaultPrefs.hasCustomUserTitle())
+
+        val customPrefs = com.example.data.preferences.JarvisPreferences(
+            assistantName = "অ্যালিসা",
+            userTitle = "ফরিদ ভাই"
+        )
+        assertEquals("অ্যালিসা", customPrefs.effectiveAssistantName(isBn = true))
+        assertEquals("ফরিদ ভাই", customPrefs.effectiveUserTitle(isBn = false))
+        assertTrue(customPrefs.hasCustomAssistantName())
+        assertTrue(customPrefs.hasCustomUserTitle())
+
+        assertEquals(true to "আজকের আবহাওয়া বলো", VoicePipeline.extractAfterCustomWakeWord("অ্যালিসা আজকের আবহাওয়া বলো", "অ্যালিসা"))
+        assertEquals(true to null, VoicePipeline.extractAfterCustomWakeWord("হ্যালো মিনা", "মিনা"))
+        assertEquals(true to "what time is it", VoicePipeline.extractAfterCustomWakeWord("Hey Friday what time is it", "Friday"))
+        assertEquals(false to null, VoicePipeline.extractAfterCustomWakeWord("রহিমকে ফোন দাও", "মিনা"))
+        assertEquals(true to "ব্যাটারি কত", VoicePipeline.extractAfterCustomWakeWord("ও জার্ভিস ব্যাটারি কত", ""))
     }
 }

@@ -22,8 +22,32 @@ data class JarvisPreferences(
     val alwaysOnBackground: Boolean = true,
     val announceNotifications: Boolean = true,
     val voiceName: String = "Charon",
-    val speechSpeed: Float = 1.0f
-)
+    val speechSpeed: Float = 1.0f,
+    val assistantName: String = "",
+    val userTitle: String = ""
+) {
+    fun effectiveAssistantName(isBn: Boolean = languageCode.startsWith("bn")): String {
+        val clean = assistantName.trim()
+        return if (clean.isNotEmpty()) clean else if (isBn) "জার্ভিস" else "Jarvis"
+    }
+
+    fun effectiveUserTitle(isBn: Boolean = languageCode.startsWith("bn")): String {
+        val clean = userTitle.trim()
+        return if (clean.isNotEmpty()) clean else if (isBn) "বস" else "Boss"
+    }
+
+    fun hasCustomAssistantName(): Boolean {
+        val clean = assistantName.trim()
+        if (clean.isEmpty()) return false
+        return !clean.equals("Jarvis", ignoreCase = true) && clean != "জার্ভিস" && clean != "জারভিস"
+    }
+
+    fun hasCustomUserTitle(): Boolean {
+        val clean = userTitle.trim()
+        if (clean.isEmpty()) return false
+        return !clean.equals("Boss", ignoreCase = true) && clean != "বস"
+    }
+}
 
 class UserPreferencesRepository(private val context: Context) {
 
@@ -37,6 +61,8 @@ class UserPreferencesRepository(private val context: Context) {
         val ANNOUNCE_NOTIFICATIONS = booleanPreferencesKey("announce_notifications")
         val VOICE_NAME = stringPreferencesKey("voice_name")
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
+        val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
+        val USER_TITLE = stringPreferencesKey("user_title")
     }
 
     val preferencesFlow: Flow<JarvisPreferences> = context.dataStore.data.map { prefs ->
@@ -49,7 +75,9 @@ class UserPreferencesRepository(private val context: Context) {
             alwaysOnBackground = prefs[Keys.ALWAYS_ON_BACKGROUND] ?: true,
             announceNotifications = prefs[Keys.ANNOUNCE_NOTIFICATIONS] ?: true,
             voiceName = prefs[Keys.VOICE_NAME] ?: "Charon",
-            speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f)
+            speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f),
+            assistantName = prefs[Keys.ASSISTANT_NAME].orEmpty().trim(),
+            userTitle = prefs[Keys.USER_TITLE].orEmpty().trim()
         )
     }
 
@@ -104,6 +132,18 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setSpeechSpeed(speed: Float) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SPEECH_SPEED] = speed.coerceIn(0.8f, 1.3f)
+        }
+    }
+
+    suspend fun setAssistantName(name: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ASSISTANT_NAME] = name.trim().take(40)
+        }
+    }
+
+    suspend fun setUserTitle(title: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.USER_TITLE] = title.trim().take(40)
         }
     }
 }

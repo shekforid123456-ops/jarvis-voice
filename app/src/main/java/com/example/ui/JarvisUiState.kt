@@ -42,6 +42,8 @@ data class JarvisUiState(
     val isEditingDocument: Boolean = false,
     val statusDetailText: String = "",
     val lastExportedFile: ExportedDocumentResult? = null,
+    val selectedDocumentFontId: String = "AUTO",
+    val selectedPaperPresetId: String = "AUTO",
     val toastMessage: String? = null,
     val appCheckDebugToken: String? = null,
     val firebaseProjectId: String = "",

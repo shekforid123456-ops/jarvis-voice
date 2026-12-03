@@ -84,6 +84,36 @@ object NotificationClassifier {
             lower.contains("textra")
     }
 
+    fun isTrackedSocialMessagingPackage(pkg: String, appLabel: String = ""): Boolean {
+        val lower = pkg.lowercase(Locale.ROOT)
+        val label = appLabel.lowercase(Locale.ROOT)
+        val isWhatsApp = lower.contains("whatsapp") || label.contains("whatsapp")
+        val isMessenger = lower.contains("facebook.orca") ||
+            lower.contains("facebook.mlite") ||
+            lower.contains("facebook.talk") ||
+            label == "messenger" ||
+            (lower.startsWith("com.facebook.") && label.contains("messenger"))
+        val isImo = lower.startsWith("com.imo.") ||
+            lower.contains(".imoim") ||
+            label == "imo" ||
+            label.startsWith("imo ")
+        return isWhatsApp || isMessenger || isImo
+    }
+
+    fun isAllowedLiveNotification(
+        pkg: String,
+        appLabel: String,
+        eventType: EventType,
+        isSelfTest: Boolean = false
+    ): Boolean {
+        if (isSelfTest) return true
+        return when (eventType) {
+            EventType.CALL -> true
+            EventType.MESSAGE -> isTrackedSocialMessagingPackage(pkg, appLabel)
+            EventType.SMS -> false
+        }
+    }
+
     fun isMessagingPackage(pkg: String): Boolean {
         val lower = pkg.lowercase(Locale.ROOT)
         return lower.contains("whatsapp") ||

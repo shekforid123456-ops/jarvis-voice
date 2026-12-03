@@ -2,7 +2,7 @@
     <string name="app_name">Jarvis Voice</string>
     <string name="notification_listener_label">Jarvis Call &amp; Message Listener</string>
     <string name="nav_jarvis">Jarvis</string>
-    <string name="nav_inbox">Calls &amp; SMS</string>
+    <string name="nav_inbox">Calls &amp; Chats</string>
     <string name="nav_memory">Memory</string>
     <string name="nav_settings">Controls</string>
     <string name="status_idle">Ready — Tap mic or ask anything</string>
@@ -16,7 +16,7 @@
     <string name="confirm_yes">Yes, proceed</string>
     <string name="confirm_no">No, skip</string>
     <string name="inbox_empty_title">No captured calls or messages yet</string>
-    <string name="inbox_empty_subtitle">Enable Notification Access so Jarvis can privately summarize incoming calls, SMS, and messages when you ask.</string>
+    <string name="inbox_empty_subtitle">Enable Notification Access so Jarvis can summarize Phone Calls plus WhatsApp, Messenger, and imo messages when you ask.</string>
     <string name="enable_notif_access">Enable Notification Access</string>
     <string name="brief_me_now">Ask Jarvis for Briefing</string>
     <string name="clear_all">Clear All</string>

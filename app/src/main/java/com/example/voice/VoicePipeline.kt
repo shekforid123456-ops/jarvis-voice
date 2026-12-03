@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -84,14 +85,20 @@ class VoicePipeline(private val context: Context) {
     private var currentVoiceName = "Charon"
     @Volatile
     private var currentSpeechRate = 1.0f
+    @Volatile
+    private var customAssistantName = ""
 
     private val ttsModelsByKey = mutableMapOf<String, GenerativeModel>()
+    @Volatile
+    private var preferredNeuralTtsOptionIdx = 0
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
     private var activeSpeakJob: Job? = null
     private var activeCaptureJob: Job? = null
     private var activeVadWakeJob: Job? = null
     private val micMutex = Mutex()
+    @Volatile
+    private var speakGeneration = 0L
 
     @Volatile
     private var stopCaptureRequested = false
@@ -142,8 +149,15 @@ class VoicePipeline(private val context: Context) {
     private var systemTtsWatchdogRunnable: Runnable? = null
     @Volatile
     private var finalSystemUtteranceId: String? = null
+    private var systemTtsChunks: List<String> = emptyList()
+    private var systemTtsBaseUtteranceId: String = ""
+    private var systemTtsNextQueueIndex: Int = 0
+    private var systemTtsSessionId: Long = 0L
+    private val systemTtsChunkLengths = mutableMapOf<String, Int>()
 
     private val activationChimePcm: ByteArray by lazy { synthesizeActivationChimePcm() }
+    private val listeningCuePcm: ByteArray by lazy { synthesizeListeningCuePcm() }
+    private val speakingCuePcm: ByteArray by lazy { synthesizeSpeakingCuePcm() }
 
     init {
         initSystemTextToSpeech()
@@ -153,20 +167,26 @@ class VoicePipeline(private val context: Context) {
     private fun getOrCreateTtsModel(
         modelName: String,
         voiceName: String,
-        localeTag: String
+        localeTag: String?
     ): GenerativeModel {
-        val ttsLocale = if (localeTag.startsWith("bn")) "bn-BD" else "en-US"
-        val cacheKey = "$modelName|$voiceName|$ttsLocale"
+        val ttsLocale = localeTag?.let { if (it.startsWith("bn")) "bn-BD" else "en-US" }
+        val cacheKey = "$modelName|$voiceName|${ttsLocale ?: "auto"}"
         return synchronized(ttsModelsByKey) {
             ttsModelsByKey.getOrPut(cacheKey) {
-                Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+                Firebase.ai.generativeModel(
                     modelName = modelName,
                     generationConfig = generationConfig {
                         responseModalities = listOf(ResponseModality.AUDIO)
-                        speechConfig = SpeechConfig(
-                            voice = Voice(voiceName),
-                            languageCode = ttsLocale
-                        )
+                        speechConfig = if (ttsLocale != null) {
+                            SpeechConfig(
+                                voice = Voice(voiceName),
+                                languageCode = ttsLocale
+                            )
+                        } else {
+                            SpeechConfig(
+                                voice = Voice(voiceName)
+                            )
+                        }
                     }
                 )
             }
@@ -181,57 +201,30 @@ class VoicePipeline(private val context: Context) {
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         mainHandler.post {
-                            if (!stopSpeakRequested) {
+                            if (!stopSpeakRequested && isCurrentSystemUtterance(utteranceId)) {
                                 _isSpeaking.value = true
-                                scheduleSystemTtsWatchdog(22_000L)
+                                val len = utteranceId?.let { systemTtsChunkLengths[it] } ?: 240
+                                scheduleSystemTtsWatchdog(computeWatchdogTimeoutMs(len))
                             }
                         }
                     }
 
                     override fun onDone(utteranceId: String?) {
                         mainHandler.post {
-                            val isFinalChunk = utteranceId == null ||
-                                finalSystemUtteranceId == null ||
-                                utteranceId == finalSystemUtteranceId
-                            if (!isFinalChunk && !stopSpeakRequested) {
-                                scheduleSystemTtsWatchdog(22_000L)
-                                return@post
-                            }
-                            cancelSystemTtsWatchdog()
-                            finalSystemUtteranceId = null
-                            _isSpeaking.value = false
-                            val callback = pendingUtteranceCallback
-                            pendingUtteranceCallback = null
-                            if (!stopSpeakRequested) {
-                                callback?.invoke()
-                            }
+                            handleSystemUtteranceCompleted(utteranceId)
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         mainHandler.post {
-                            cancelSystemTtsWatchdog()
-                            finalSystemUtteranceId = null
-                            _isSpeaking.value = false
-                            val callback = pendingUtteranceCallback
-                            pendingUtteranceCallback = null
-                            if (!stopSpeakRequested) {
-                                callback?.invoke()
-                            }
+                            handleSystemUtteranceError(utteranceId)
                         }
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
                         mainHandler.post {
-                            cancelSystemTtsWatchdog()
-                            finalSystemUtteranceId = null
-                            _isSpeaking.value = false
-                            val callback = pendingUtteranceCallback
-                            pendingUtteranceCallback = null
-                            if (!stopSpeakRequested) {
-                                callback?.invoke()
-                            }
+                            handleSystemUtteranceError(utteranceId)
                         }
                     }
                 })
@@ -239,6 +232,56 @@ class VoicePipeline(private val context: Context) {
             } else {
                 Log.w(TAG, "System TextToSpeech init status=$status; Gemini Neural Voice remains active.")
             }
+        }
+    }
+
+    private fun isCurrentSystemUtterance(utteranceId: String?): Boolean {
+        if (utteranceId == null) return false
+        return systemTtsBaseUtteranceId.isNotBlank() && utteranceId.startsWith(systemTtsBaseUtteranceId)
+    }
+
+    private fun computeWatchdogTimeoutMs(chunkCharLength: Int): Long {
+        val speed = currentSpeechRate.coerceIn(0.8f, 1.3f)
+        val estimatedMs = ((chunkCharLength.coerceAtLeast(50) * 260L) / speed).toLong() + 22_000L
+        return maxOf(45_000L, estimatedMs)
+    }
+
+    private fun handleSystemUtteranceCompleted(utteranceId: String?) {
+        if (stopSpeakRequested || !isCurrentSystemUtterance(utteranceId)) return
+        val isFinalChunk = utteranceId == finalSystemUtteranceId
+        if (!isFinalChunk) {
+            enqueueNextSystemTtsChunk()
+            val nextLen = systemTtsChunkLengths.values.maxOrNull() ?: 240
+            scheduleSystemTtsWatchdog(computeWatchdogTimeoutMs(nextLen))
+            return
+        }
+        finishSystemTtsPlayback()
+    }
+
+    private fun handleSystemUtteranceError(utteranceId: String?) {
+        if (stopSpeakRequested) return
+        if (utteranceId != null && !isCurrentSystemUtterance(utteranceId)) return
+        val isFinalChunk = utteranceId == null || finalSystemUtteranceId == null || utteranceId == finalSystemUtteranceId
+        if (!isFinalChunk && systemTtsNextQueueIndex < systemTtsChunks.size) {
+            Log.w(TAG, "System TTS chunk error ($utteranceId); continuing to next chunk.")
+            enqueueNextSystemTtsChunk()
+            scheduleSystemTtsWatchdog(40_000L)
+            return
+        }
+        finishSystemTtsPlayback()
+    }
+
+    private fun finishSystemTtsPlayback() {
+        cancelSystemTtsWatchdog()
+        finalSystemUtteranceId = null
+        systemTtsChunks = emptyList()
+        systemTtsNextQueueIndex = 0
+        systemTtsChunkLengths.clear()
+        _isSpeaking.value = false
+        val callback = pendingUtteranceCallback
+        pendingUtteranceCallback = null
+        if (!stopSpeakRequested) {
+            callback?.invoke()
         }
     }
 
@@ -269,27 +312,40 @@ class VoicePipeline(private val context: Context) {
         }
     }
 
+    fun setAssistantName(name: String) {
+        customAssistantName = name.trim()
+    }
+
     private fun applySystemTtsLocale(localeTag: String) {
         val engine = tts ?: return
         val wantFemale = isFemaleVoice(currentVoiceName)
+        val isBn = localeTag.startsWith("bn")
         val bestVoice = runCatching {
-            val langPrefix = if (localeTag.startsWith("bn")) "bn" else "en"
-            val preferredCountry = if (localeTag.startsWith("bn")) "BD" else "US"
+            val preferredCountry = if (isBn) "BD" else "US"
             engine.voices
-                ?.filter { it.locale.language == langPrefix }
+                ?.filter { voice ->
+                    val lang = voice.locale.language.lowercase(Locale.ROOT)
+                    val matchesLang = if (isBn) {
+                        lang == "bn" || lang == "ben"
+                    } else {
+                        lang == "en"
+                    }
+                    matchesLang &&
+                        !voice.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+                }
                 ?.sortedWith(
                     compareByDescending<android.speech.tts.Voice> { voiceMatchesGender(it, wantFemale) }
                         .thenByDescending { !voiceMatchesGender(it, !wantFemale) }
+                        .thenByDescending { !it.isNetworkConnectionRequired }
                         .thenByDescending { it.quality >= android.speech.tts.Voice.QUALITY_HIGH }
-                        .thenByDescending { !it.isNetworkConnectionRequired || isNetworkAvailable() }
-                        .thenByDescending { it.locale.country == preferredCountry }
+                        .thenByDescending { it.locale.country.equals(preferredCountry, ignoreCase = true) }
                         .thenByDescending { it.quality }
                 )
                 ?.firstOrNull()
         }.getOrNull()
 
         var assignedGenderMatch = false
-        if (localeTag.startsWith("bn")) {
+        if (isBn) {
             val bdLocale = Locale.Builder().setLanguage("bn").setRegion("BD").build()
             val inLocale = Locale.Builder().setLanguage("bn").setRegion("IN").build()
             val bdResult = engine.setLanguage(bdLocale)
@@ -299,67 +355,46 @@ class VoicePipeline(private val context: Context) {
                 inResult != TextToSpeech.LANG_MISSING_DATA && inResult != TextToSpeech.LANG_NOT_SUPPORTED
             } else false
 
-            hasOfflineBengaliTts = hasBd || hasIn
-            _isBengaliVoiceReady.value = hasBd || hasIn || isNetworkAvailable()
-            if (!hasBd && !hasIn) {
+            hasOfflineBengaliTts = hasBd || hasIn || bestVoice != null
+            _isBengaliVoiceReady.value = hasOfflineBengaliTts || isNetworkAvailable()
+            if (!hasOfflineBengaliTts) {
                 engine.setLanguage(Locale.US)
             } else if (bestVoice != null) {
-                engine.voice = bestVoice
-                assignedGenderMatch = voiceMatchesGender(bestVoice, wantFemale)
+                // Set locale to match the chosen voice first so bn-IN/Samsung female voices aren't overridden by bn-BD defaults
+                engine.setLanguage(bestVoice.locale)
+                val setRes = runCatching { engine.setVoice(bestVoice) }.getOrDefault(TextToSpeech.ERROR)
+                if (setRes == TextToSpeech.SUCCESS) {
+                    assignedGenderMatch = voiceMatchesGender(bestVoice, wantFemale)
+                }
             }
         } else {
             hasOfflineBengaliTts = true
             engine.setLanguage(Locale.US)
             if (bestVoice != null) {
-                engine.voice = bestVoice
-                assignedGenderMatch = voiceMatchesGender(bestVoice, wantFemale)
+                engine.setLanguage(bestVoice.locale)
+                val setRes = runCatching { engine.setVoice(bestVoice) }.getOrDefault(TextToSpeech.ERROR)
+                if (setRes == TextToSpeech.SUCCESS) {
+                    assignedGenderMatch = voiceMatchesGender(bestVoice, wantFemale)
+                }
             }
             _isBengaliVoiceReady.value = true
         }
 
         // Preserve natural human formants when exact gender voice pack is present;
-        // if offline device only installed opposite-gender pack, shift pitch cleanly to differentiate.
+        // if offline device only has an opposite-gender/neutral voice pack, apply distinct feminine pitch lift.
         val pitch = when {
-            assignedGenderMatch && wantFemale -> 1.03f
-            assignedGenderMatch && !wantFemale -> 0.97f
-            wantFemale -> 1.28f
-            else -> 0.86f
+            assignedGenderMatch && wantFemale -> 1.05f
+            assignedGenderMatch && !wantFemale -> 0.96f
+            wantFemale -> 1.48f
+            else -> 0.85f
         }
         engine.setPitch(pitch)
-        engine.setSpeechRate(currentSpeechRate)
+        val rateBoost = if (wantFemale && !assignedGenderMatch) 1.04f else 1.0f
+        engine.setSpeechRate((currentSpeechRate * rateBoost).coerceIn(0.8f, 1.35f))
     }
 
     private fun voiceMatchesGender(voice: android.speech.tts.Voice, wantFemale: Boolean): Boolean {
-        val lower = voice.name.lowercase(Locale.ROOT)
-        val featuresJoined = voice.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
-
-        val looksFemale = lower.contains("female") ||
-            featuresJoined.contains("female") ||
-            lower.contains("-f-") ||
-            lower.endsWith("f-local") ||
-            lower.endsWith("f-network") ||
-            lower.contains("bn-in-x-bnf") ||
-            lower.contains("bn-in-x-bnx") ||
-            lower.contains("bn-in-x-bnd") ||
-            lower.contains("bn-in-x-bna") ||
-            lower.contains("bn-in-x-bnc") ||
-            lower.contains("bn-bd-x-baf") ||
-            lower.contains("bn-bd-x-banf") ||
-            lower.contains("-sfg-")
-
-        val looksMale = lower.contains("male") ||
-            (featuresJoined.contains("male") && !featuresJoined.contains("female")) ||
-            lower.contains("-m-") ||
-            lower.endsWith("m-local") ||
-            lower.endsWith("m-network") ||
-            lower.contains("bn-bd-x-ban") ||
-            lower.contains("bn-in-x-bin") ||
-            lower.contains("bn-in-x-bnm") ||
-            lower.contains("bn-in-x-bne") ||
-            lower.contains("bn-in-x-bnb") ||
-            lower.contains("bn-in-x-bnj")
-
-        return if (wantFemale) looksFemale && !looksMale else looksMale && !looksFemale
+        return matchesVoiceGenderCode(voice.name, voice.features, wantFemale)
     }
 
     private fun hasRecordPermission(): Boolean {
@@ -410,7 +445,20 @@ class VoicePipeline(private val context: Context) {
             if (isNetworkAvailable()) {
                 startDirectAudioCapture(localeTag, continuousSession)
             } else if (SpeechRecognizer.isRecognitionAvailable(context)) {
-                recreateAndStartRecognizer(recognitionLocaleOverride ?: localeTag)
+                stopCaptureRequested = false
+                _isListening.value = true
+                val prevCapture = activeCaptureJob
+                activeCaptureJob = audioScope.launch {
+                    runCatching { prevCapture?.cancelAndJoin() }
+                    if (!isActive || stopCaptureRequested) return@launch
+                    runCatching { playPcmBuffer(listeningCuePcm, TTS_SAMPLE_RATE) }
+                    delay(35L)
+                    mainHandler.post {
+                        if (!stopCaptureRequested) {
+                            recreateAndStartRecognizer(recognitionLocaleOverride ?: localeTag)
+                        }
+                    }
+                }
             } else {
                 onError(
                     if (localeTag.startsWith("bn")) {
@@ -433,6 +481,14 @@ class VoicePipeline(private val context: Context) {
             runCatching { prevWake?.cancelAndJoin() }
             runCatching { prevCapture?.cancelAndJoin() }
 
+            if (!isActive || stopCaptureRequested) {
+                mainHandler.post { _isListening.value = false }
+                return@launch
+            }
+
+            // Distinct rising cue so user hears by ear that Jarvis switched to Listening mode
+            runCatching { playPcmBuffer(listeningCuePcm, TTS_SAMPLE_RATE) }
+            delay(45L)
             if (!isActive || stopCaptureRequested) {
                 mainHandler.post { _isListening.value = false }
                 return@launch
@@ -1050,7 +1106,7 @@ class VoicePipeline(private val context: Context) {
             if (isNetworkAvailable()) {
                 speakWithGeminiNeuralTts(text, utteranceId)
             } else {
-                speakWithSystemTts(text, utteranceId)
+                speakWithSystemTts(text, utteranceId, playCue = true)
             }
         }
     }
@@ -1071,7 +1127,8 @@ class VoicePipeline(private val context: Context) {
             return
         }
 
-        val chunks = splitSpeechChunks(spokenText, maxChunkChars = 420)
+        // Larger chunks reduce RPM rate-limit drops and keep long text playback uninterrupted.
+        val chunks = splitSpeechChunks(spokenText, maxChunkChars = 1050)
         if (chunks.isEmpty()) {
             mainHandler.post {
                 _isSpeaking.value = false
@@ -1082,21 +1139,43 @@ class VoicePipeline(private val context: Context) {
             return
         }
 
+        val prevJob = activeSpeakJob
+        val myGeneration = ++speakGeneration
         activeSpeakJob = audioScope.launch {
+            runCatching { prevJob?.cancelAndJoin() }
+            if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) {
+                return@launch
+            }
+
+            // Distinct warm tone signaling transition into Speaking mode
+            runCatching { playPcmBuffer(speakingCuePcm, TTS_SAMPLE_RATE) }
+            if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) {
+                return@launch
+            }
+
             var track: AudioTrack? = null
             var totalFramesWritten = 0L
             var sampleRate = TTS_SAMPLE_RATE
             var receivedAnyAudio = false
 
             fun writePcmChunk(rawPcm: ByteArray, mimeType: String) {
-                if (rawPcm.isEmpty() || stopSpeakRequested) return
+                if (rawPcm.isEmpty() || stopSpeakRequested || speakGeneration != myGeneration) return
+                val chunkRate = parseSampleRate(mimeType) ?: TTS_SAMPLE_RATE
+                if (track != null && chunkRate != sampleRate) {
+                    // Sample rate changed between fallback models: flush old track cleanly
+                    releaseTrack(track)
+                    if (activeAudioTrack === track) activeAudioTrack = null
+                    track = null
+                    totalFramesWritten = 0L
+                    receivedAnyAudio = false
+                }
                 val pcm = if (!receivedAnyAudio) {
                     applySoftFadeIn(rawPcm)
                 } else {
                     rawPcm
                 }
                 if (track == null) {
-                    sampleRate = parseSampleRate(mimeType) ?: TTS_SAMPLE_RATE
+                    sampleRate = chunkRate
                     val newTrack = createStreamingAudioTrack(sampleRate)
                     val speed = currentSpeechRate.coerceIn(0.8f, 1.3f)
                     if (kotlin.math.abs(speed - 1.0f) > 0.04f) {
@@ -1111,7 +1190,7 @@ class VoicePipeline(private val context: Context) {
                 val currentTrack = track ?: return
                 receivedAnyAudio = true
                 var offset = 0
-                while (offset < pcm.size && isActive && !stopSpeakRequested) {
+                while (offset < pcm.size && isActive && !stopSpeakRequested && speakGeneration == myGeneration) {
                     val written = currentTrack.write(
                         pcm,
                         offset,
@@ -1128,13 +1207,15 @@ class VoicePipeline(private val context: Context) {
             suspend fun tryTtsChunkWithModel(
                 chunkText: String,
                 modelId: String,
+                targetVoice: String,
+                localeOverride: String?,
                 useSpeechMetadata: Boolean
             ): Boolean {
                 var streamErrored = false
                 var chunkGotAudio = false
-                val chunkTimeoutMs = maxOf(18_000L, chunkText.length * 110L)
+                val chunkTimeoutMs = maxOf(36_000L, chunkText.length * 110L)
                 return try {
-                    val model = getOrCreateTtsModel(modelId, voice, localeSnapshot)
+                    val model = getOrCreateTtsModel(modelId, targetVoice, localeOverride)
                     val part = if (useSpeechMetadata) {
                         val stylePrompt = if (localeSnapshot.startsWith("bn")) {
                             "Warm, clear, natural human Bangladeshi Bengali voice with accurate pronunciation and smooth pacing"
@@ -1159,53 +1240,90 @@ class VoicePipeline(private val context: Context) {
                                 }
                             }
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) throw e
+                        streamErrored = true
+                        Log.w(TAG, "Gemini TTS stream ($modelId, voice=$targetVoice, locale=$localeOverride) timed out")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         streamErrored = true
-                        Log.w(TAG, "Gemini TTS stream ($modelId, voice=$voice) failed: ${e.message}")
+                        Log.w(TAG, "Gemini TTS stream ($modelId, voice=$targetVoice, locale=$localeOverride) failed: ${e.message}")
                     }
 
-                    if (!chunkGotAudio && !streamErrored && isActive && !stopSpeakRequested) {
-                        val unaryResp = withTimeout(12_000L) {
-                            model.generateContent(payloadContent)
-                        }
-                        val parts = unaryResp.candidates.firstOrNull()?.content?.parts.orEmpty()
-                        for (p in parts) {
-                            if (p is InlineDataPart && p.mimeType.startsWith("audio/")) {
-                                chunkGotAudio = true
-                                writePcmChunk(p.inlineData, p.mimeType)
+                    if (!chunkGotAudio && isActive && !stopSpeakRequested && speakGeneration == myGeneration) {
+                        if (streamErrored) delay(750L)
+                        try {
+                            val unaryResp = withTimeout(26_000L) {
+                                model.generateContent(payloadContent)
                             }
+                            val parts = unaryResp.candidates.firstOrNull()?.content?.parts.orEmpty()
+                            for (p in parts) {
+                                if (p is InlineDataPart && p.mimeType.startsWith("audio/")) {
+                                    chunkGotAudio = true
+                                    writePcmChunk(p.inlineData, p.mimeType)
+                                }
+                            }
+                        } catch (e: TimeoutCancellationException) {
+                            if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) throw e
+                            Log.w(TAG, "Gemini TTS unary ($modelId, voice=$targetVoice) timed out")
                         }
                     }
                     chunkGotAudio
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Gemini TTS attempt ($modelId, voice=$voice) failed: ${e.message}", e)
+                    Log.w(TAG, "Gemini TTS attempt ($modelId, voice=$targetVoice) failed: ${e.message}", e)
                     chunkGotAudio
                 }
             }
 
-            var preferredModel = "gemini-3.1-flash-tts-preview"
-            var preferredMetadata = false
+            data class TtsConfigOption(
+                val modelId: String,
+                val voiceId: String,
+                val localeOverride: String?,
+                val useMetadata: Boolean
+            )
+
+            val alternateSameGenderVoice = if (isFemaleVoice(voice)) {
+                if (voice.equals("Aoede", ignoreCase = true)) "Kore" else "Aoede"
+            } else {
+                if (voice.equals("Charon", ignoreCase = true)) "Puck" else "Charon"
+            }
+
+            val cascadeOptions = listOf(
+                TtsConfigOption("gemini-3.1-flash-tts-preview", voice, null, false),
+                TtsConfigOption("gemini-3.1-flash-tts-preview", voice, localeSnapshot, false),
+                TtsConfigOption("gemini-3.1-flash-tts-preview", voice, null, true),
+                TtsConfigOption("gemini-3.1-flash-tts-preview", alternateSameGenderVoice, null, false),
+                TtsConfigOption("gemini-3.1-flash-tts-preview", alternateSameGenderVoice, localeSnapshot, false)
+            )
+            var preferredIdx = preferredNeuralTtsOptionIdx.coerceIn(0, cascadeOptions.lastIndex)
             var failedAtChunkIndex = -1
 
             try {
                 for ((idx, chunkText) in chunks.withIndex()) {
-                    if (!isActive || stopSpeakRequested) break
-                    var ok = tryTtsChunkWithModel(chunkText, preferredModel, preferredMetadata)
-                    if (!ok && isActive && !stopSpeakRequested) {
-                        val altModel = if (preferredModel == "gemini-3.1-flash-tts-preview") {
-                            "gemini-2.5-flash-preview-tts"
-                        } else {
-                            "gemini-3.1-flash-tts-preview"
-                        }
-                        val altMeta = altModel == "gemini-2.5-flash-preview-tts"
-                        ok = tryTtsChunkWithModel(chunkText, altModel, altMeta)
-                        if (ok) {
-                            preferredModel = altModel
-                            preferredMetadata = altMeta
+                    if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) break
+                    val primaryOpt = cascadeOptions[preferredIdx]
+                    var ok = tryTtsChunkWithModel(
+                        chunkText = chunkText,
+                        modelId = primaryOpt.modelId,
+                        targetVoice = primaryOpt.voiceId,
+                        localeOverride = primaryOpt.localeOverride,
+                        useSpeechMetadata = primaryOpt.useMetadata
+                    )
+                    if (!ok && isActive && !stopSpeakRequested && speakGeneration == myGeneration) {
+                        for (altIdx in cascadeOptions.indices) {
+                            if (altIdx == preferredIdx) continue
+                            if (!isActive || stopSpeakRequested || speakGeneration != myGeneration) break
+                            delay(550L)
+                            val opt = cascadeOptions[altIdx]
+                            ok = tryTtsChunkWithModel(chunkText, opt.modelId, opt.voiceId, opt.localeOverride, opt.useMetadata)
+                            if (ok) {
+                                preferredIdx = altIdx
+                                preferredNeuralTtsOptionIdx = altIdx
+                                break
+                            }
                         }
                     }
                     if (!ok) {
@@ -1215,55 +1333,73 @@ class VoicePipeline(private val context: Context) {
                 }
 
                 val currentTrack = track
-                if (stopSpeakRequested || !isActive) {
+                if (stopSpeakRequested || !isActive || speakGeneration != myGeneration) {
                     releaseTrack(currentTrack)
-                    activeAudioTrack = null
-                    mainHandler.post { _isSpeaking.value = false }
+                    if (activeAudioTrack === currentTrack) activeAudioTrack = null
                     return@launch
                 }
 
                 if (receivedAnyAudio && currentTrack != null) {
                     runCatching { currentTrack.stop() }
                     val speedFactor = currentSpeechRate.coerceIn(0.8f, 1.3f)
-                    val expectedDurationMs = ((totalFramesWritten * 1000L) / max(sampleRate, 8000) / speedFactor).toLong()
-                    val waitDeadline = System.currentTimeMillis() + expectedDurationMs + 600L
-                    while (isActive && !stopSpeakRequested && System.currentTimeMillis() < waitDeadline) {
+                    val initialHead = runCatching { currentTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL }
+                        .getOrDefault(totalFramesWritten)
+                    val remainingFrames = (totalFramesWritten - initialHead).coerceAtLeast(0L)
+                    val remainingMs = ((remainingFrames * 1000L) / max(sampleRate, 8000) / speedFactor).toLong()
+                    val waitDeadline = System.currentTimeMillis() + remainingMs + 1_200L
+                    var lastHead = initialHead
+                    var stalledSince = System.currentTimeMillis()
+
+                    while (isActive && !stopSpeakRequested && speakGeneration == myGeneration &&
+                        System.currentTimeMillis() < waitDeadline
+                    ) {
+                        val playState = runCatching { currentTrack.playState }.getOrDefault(AudioTrack.PLAYSTATE_STOPPED)
+                        if (playState == AudioTrack.PLAYSTATE_STOPPED) break
                         val head = runCatching { currentTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL }
                             .getOrDefault(totalFramesWritten)
                         if (head >= totalFramesWritten) break
+                        val now = System.currentTimeMillis()
+                        if (head > lastHead) {
+                            lastHead = head
+                            stalledSince = now
+                        } else if (now - stalledSince > 700L && head >= totalFramesWritten - 1024L) {
+                            break
+                        }
                         delay(35L)
                     }
                     releaseTrack(currentTrack)
-                    activeAudioTrack = null
+                    if (activeAudioTrack === currentTrack) activeAudioTrack = null
 
-                    if (failedAtChunkIndex in chunks.indices && !stopSpeakRequested) {
+                    if (failedAtChunkIndex in chunks.indices && !stopSpeakRequested && speakGeneration == myGeneration) {
                         val remaining = chunks.drop(failedAtChunkIndex).joinToString(" ")
                         Log.w(TAG, "Continuing remaining ${chunks.size - failedAtChunkIndex} chunks via system TTS.")
                         mainHandler.post {
-                            if (!stopSpeakRequested) {
-                                speakWithSystemTts(remaining, "${utteranceId}_rem")
+                            if (!stopSpeakRequested && speakGeneration == myGeneration) {
+                                speakWithSystemTts(remaining, "${utteranceId}_rem", playCue = false)
                             } else {
                                 _isSpeaking.value = false
                             }
                         }
-                    } else {
+                    } else if (speakGeneration == myGeneration) {
                         mainHandler.post {
-                            _isSpeaking.value = false
-                            val cb = pendingUtteranceCallback
-                            pendingUtteranceCallback = null
-                            if (!stopSpeakRequested) {
-                                cb?.invoke()
+                            if (speakGeneration == myGeneration) {
+                                _isSpeaking.value = false
+                                val cb = pendingUtteranceCallback
+                                pendingUtteranceCallback = null
+                                if (!stopSpeakRequested) {
+                                    cb?.invoke()
+                                }
                             }
                         }
                     }
                 } else {
                     releaseTrack(track)
-                    activeAudioTrack = null
+                    if (activeAudioTrack === track) activeAudioTrack = null
                     Log.w(TAG, "Gemini Neural TTS unavailable for voice=$voice; falling back to system TTS.")
-                    if (isActive && !stopSpeakRequested) {
+                    if (isActive && !stopSpeakRequested && speakGeneration == myGeneration) {
                         mainHandler.post {
-                            if (!stopSpeakRequested) {
-                                speakWithSystemTts(spokenText, utteranceId)
+                            if (!stopSpeakRequested && speakGeneration == myGeneration) {
+                                speakWithSystemTts(spokenText, utteranceId, playCue = false)
                             } else {
                                 _isSpeaking.value = false
                             }
@@ -1272,16 +1408,16 @@ class VoicePipeline(private val context: Context) {
                 }
             } catch (e: CancellationException) {
                 releaseTrack(track)
-                activeAudioTrack = null
+                if (activeAudioTrack === track) activeAudioTrack = null
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Gemini Neural TTS failed unexpectedly, falling back to system TTS", e)
                 releaseTrack(track)
-                activeAudioTrack = null
-                if (isActive && !stopSpeakRequested) {
+                if (activeAudioTrack === track) activeAudioTrack = null
+                if (isActive && !stopSpeakRequested && speakGeneration == myGeneration) {
                     mainHandler.post {
-                        if (!stopSpeakRequested) {
-                            speakWithSystemTts(spokenText, utteranceId)
+                        if (!stopSpeakRequested && speakGeneration == myGeneration) {
+                            speakWithSystemTts(spokenText, utteranceId, playCue = false)
                         } else {
                             _isSpeaking.value = false
                         }
@@ -1333,8 +1469,11 @@ class VoicePipeline(private val context: Context) {
                 .replace(Regex("""\bGoogle\b""", RegexOption.IGNORE_CASE), "গুগল")
                 .replace(Regex("""\bChrome\b""", RegexOption.IGNORE_CASE), "ক্রোম")
                 .replace(Regex("""\bJarvis Voice\b""", RegexOption.IGNORE_CASE), "জার্ভিস ভয়েস")
-                .replace(Regex("""\bJarvis\b""", RegexOption.IGNORE_CASE), "জার্ভিস")
-                .replace(Regex("""\bBoss\b""", RegexOption.IGNORE_CASE), "বস")
+                .let { s ->
+                    if (isDefaultJarvisName(customAssistantName)) {
+                        s.replace(Regex("""\bJarvis\b""", RegexOption.IGNORE_CASE), "জার্ভিস")
+                    } else s
+                }
                 .replace(Regex("""\bWord\b""", RegexOption.IGNORE_CASE), "ওয়ার্ড")
                 .replace(Regex("""\bExcel\b""", RegexOption.IGNORE_CASE), "এক্সেল")
                 .replace(Regex("""\.docx\b""", RegexOption.IGNORE_CASE), " ডকএক্স")
@@ -1369,16 +1508,20 @@ class VoicePipeline(private val context: Context) {
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
 
-        // Preserve full long text cleanly; only guard against unbounded 12k+ character blobs
-        return if (clean.length > 12_000) clean.substring(0, 12_000) else clean
+        // Preserve full long text cleanly; raise cap to 45k chars so long readings never get truncated prematurely
+        return if (clean.length > 45_000) clean.substring(0, 45_000) else clean
     }
 
-    private fun speakWithSystemTts(text: String, utteranceId: String) {
-        if (!ttsReady) {
-            activeSpeakJob?.cancel()
+    private fun speakWithSystemTts(text: String, utteranceId: String, playCue: Boolean = false) {
+        if (!ttsReady || playCue) {
+            val prevJob = activeSpeakJob
             activeSpeakJob = audioScope.launch {
+                runCatching { prevJob?.cancelAndJoin() }
+                if (playCue && isActive && !stopSpeakRequested) {
+                    runCatching { playPcmBuffer(speakingCuePcm, TTS_SAMPLE_RATE) }
+                }
                 var waited = 0
-                while (!ttsReady && waited < 1200 && isActive && !stopSpeakRequested) {
+                while (!ttsReady && waited < 3000 && isActive && !stopSpeakRequested) {
                     delay(120L)
                     waited += 120
                 }
@@ -1410,7 +1553,7 @@ class VoicePipeline(private val context: Context) {
         } else {
             cleanText
         }
-        val chunks = splitSpeechChunks(speakText, maxChunkChars = 420)
+        val chunks = splitSpeechChunks(speakText, maxChunkChars = 240)
         if (chunks.isEmpty()) {
             _isSpeaking.value = false
             val cb = pendingUtteranceCallback
@@ -1419,43 +1562,67 @@ class VoicePipeline(private val context: Context) {
             return
         }
 
-        finalSystemUtteranceId = utteranceId
+        val sessionId = ++systemTtsSessionId
+        systemTtsChunks = chunks
+        systemTtsBaseUtteranceId = "${utteranceId}_s$sessionId"
+        systemTtsNextQueueIndex = 0
+        systemTtsChunkLengths.clear()
+        finalSystemUtteranceId = "${systemTtsBaseUtteranceId}_p${chunks.lastIndex}"
+
         var anyQueued = false
-        chunks.forEachIndexed { idx, chunk ->
-            val chunkId = if (idx == chunks.lastIndex) utteranceId else "${utteranceId}_part_$idx"
-            val params = Bundle().apply {
-                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, chunkId)
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-            }
-            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val res = tts?.speak(chunk, mode, params, chunkId)
-            if (res == TextToSpeech.SUCCESS) {
+        // Windowed queueing (2 chunks at a time) ensures Android TTS engines never drop long multi-part queues
+        val initialWindow = minOf(2, chunks.size)
+        for (i in 0 until initialWindow) {
+            if (enqueueSystemTtsChunkAt(i, flush = (i == 0))) {
                 anyQueued = true
+                systemTtsNextQueueIndex = i + 1
             }
         }
+
         if (!anyQueued) {
             cancelSystemTtsWatchdog()
             finalSystemUtteranceId = null
+            systemTtsChunks = emptyList()
+            systemTtsChunkLengths.clear()
             _isSpeaking.value = false
             val cb = pendingUtteranceCallback
             pendingUtteranceCallback = null
             cb?.invoke()
         } else {
-            scheduleSystemTtsWatchdog(22_000L)
+            val firstLen = chunks.firstOrNull()?.length ?: 240
+            scheduleSystemTtsWatchdog(computeWatchdogTimeoutMs(firstLen))
         }
     }
 
-    private fun scheduleSystemTtsWatchdog(timeoutMs: Long = 22_000L) {
+    private fun enqueueNextSystemTtsChunk() {
+        while (systemTtsNextQueueIndex < systemTtsChunks.size) {
+            val idx = systemTtsNextQueueIndex++
+            if (enqueueSystemTtsChunkAt(idx, flush = false)) {
+                return
+            }
+        }
+    }
+
+    private fun enqueueSystemTtsChunkAt(idx: Int, flush: Boolean): Boolean {
+        val chunk = systemTtsChunks.getOrNull(idx) ?: return false
+        val chunkId = "${systemTtsBaseUtteranceId}_p$idx"
+        systemTtsChunkLengths[chunkId] = chunk.length
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, chunkId)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val res = tts?.speak(chunk, mode, params, chunkId)
+        return res == TextToSpeech.SUCCESS
+    }
+
+    private fun scheduleSystemTtsWatchdog(timeoutMs: Long = 35_000L) {
         cancelSystemTtsWatchdog()
         val runnable = Runnable {
-            if (_isSpeaking.value) {
+            if (_isSpeaking.value && !stopSpeakRequested) {
                 Log.w(TAG, "System TTS watchdog triggered after missing utterance callback.")
-                finalSystemUtteranceId = null
-                _isSpeaking.value = false
-                val cb = pendingUtteranceCallback
-                pendingUtteranceCallback = null
-                if (!stopSpeakRequested) cb?.invoke()
+                finishSystemTtsPlayback()
             }
         }
         systemTtsWatchdogRunnable = runnable
@@ -1473,8 +1640,14 @@ class VoicePipeline(private val context: Context) {
 
     private fun stopSpeakingInternal() {
         stopSpeakRequested = true
+        speakGeneration++
+        systemTtsSessionId++
         cancelSystemTtsWatchdog()
         finalSystemUtteranceId = null
+        systemTtsChunks = emptyList()
+        systemTtsBaseUtteranceId = ""
+        systemTtsNextQueueIndex = 0
+        systemTtsChunkLengths.clear()
         pendingUtteranceCallback = null
         activeSpeakJob?.cancel()
         activeSpeakJob = null
@@ -1547,23 +1720,15 @@ class VoicePipeline(private val context: Context) {
     }
 
     private fun synthesizeActivationChimePcm(): ByteArray {
-        val sr = TTS_SAMPLE_RATE
-        val noteSamples = (sr * 0.075).toInt()
-        val totalSamples = noteSamples * 2
-        val pcm = ByteArray(totalSamples * 2)
-        for (i in 0 until totalSamples) {
-            val inSecond = i >= noteSamples
-            val localIdx = if (inSecond) i - noteSamples else i
-            val freq = if (inSecond) 784.0 else 523.25
-            val t = localIdx.toDouble() / sr
-            val progress = localIdx.toDouble() / noteSamples
-            val env = sin(PI * progress).coerceIn(0.0, 1.0)
-            val sample = (sin(2.0 * PI * freq * t) * env * 0.35 * Short.MAX_VALUE).toInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            pcm[i * 2] = (sample and 0xFF).toByte()
-            pcm[i * 2 + 1] = ((sample ushr 8) and 0xFF).toByte()
-        }
-        return pcm
+        return synthesizeTwoToneCuePcm(firstFreqHz = 523.25, secondFreqHz = 784.0, noteSeconds = 0.075, amplitude = 0.35)
+    }
+
+    private fun synthesizeListeningCuePcm(): ByteArray {
+        return synthesizeTwoToneCuePcm(firstFreqHz = 659.25, secondFreqHz = 987.77, noteSeconds = 0.060, amplitude = 0.28)
+    }
+
+    private fun synthesizeSpeakingCuePcm(): ByteArray {
+        return synthesizeTwoToneCuePcm(firstFreqHz = 622.25, secondFreqHz = 440.0, noteSeconds = 0.060, amplitude = 0.26)
     }
 
     private fun isNetworkAvailable(): Boolean {
@@ -1631,64 +1796,7 @@ class VoicePipeline(private val context: Context) {
     }
 
     private fun extractAfterWakeWordSingle(raw: String): Pair<Boolean, String?> {
-        val lower = raw.trim().lowercase(Locale.ROOT)
-        if (lower.isEmpty()) return false to null
-
-        val wakeTokens = listOf(
-            "ও জার্ভিস",
-            "হেই জার্ভিস",
-            "হে জার্ভিস",
-            "হ্যালো জার্ভিস",
-            "হাই জার্ভিস",
-            "এই জার্ভিস",
-            "জার্ভিস",
-            "জারভিস",
-            "জার্বিস",
-            "জারবিস",
-            "জার্ভিচ",
-            "জারভিচ",
-            "জার্ভিশ",
-            "জারভীস",
-            "যার বিষ",
-            "জার বিষ",
-            "যার ভিস",
-            "যার বিস",
-            "যার বিশ",
-            "যারভিস",
-            "যারবিস",
-            "দারভিস",
-            "চারভিস",
-            "শারভিস",
-            "চার পিস",
-            "জাবিস",
-            "জারবিশ",
-            "hey jarvis",
-            "hi jarvis",
-            "ok jarvis",
-            "hello jarvis",
-            "jarvis",
-            "jarvish",
-            "jarves",
-            "javis",
-            "jarbis",
-            "garvis",
-            "charvis",
-            "jervis",
-            "yarvis",
-            "zarvis",
-            "service"
-        )
-        for (token in wakeTokens) {
-            val idx = lower.indexOf(token)
-            if (idx >= 0) {
-                val remainder = raw.substring(idx + token.length)
-                    .trim()
-                    .trimStart(',', '।', '.', ':', '-', ' ')
-                    .trim()
-                return true to remainder.ifBlank { null }
-            }
-        }
-        return false to null
+        return extractAfterCustomWakeWord(raw, customAssistantName)
     }
 
     private fun nextFallbackLocale(failedLocale: String): String? {
@@ -1887,8 +1995,231 @@ class VoicePipeline(private val context: Context) {
     companion object {
         private val FEMALE_VOICES = setOf("Aoede", "Kore", "Leda", "Zephyr")
 
+        private val DEFAULT_JARVIS_WAKE_TOKENS = listOf(
+            "ও জার্ভিস",
+            "হেই জার্ভিস",
+            "হে জার্ভিস",
+            "হ্যালো জার্ভিস",
+            "হাই জার্ভিস",
+            "এই জার্ভিস",
+            "জার্ভিস",
+            "জারভিস",
+            "জার্বিস",
+            "জারবিস",
+            "জার্ভিচ",
+            "জারভিচ",
+            "জার্ভিশ",
+            "জারভীস",
+            "যার বিষ",
+            "জার বিষ",
+            "যার ভিস",
+            "যার বিস",
+            "যার বিশ",
+            "যারভিস",
+            "যারবিস",
+            "দারভিস",
+            "চারভিস",
+            "শারভিস",
+            "চার পিস",
+            "জাবিস",
+            "জারবিশ",
+            "hey jarvis",
+            "hi jarvis",
+            "ok jarvis",
+            "hello jarvis",
+            "jarvis",
+            "jarvish",
+            "jarves",
+            "javis",
+            "jarbis",
+            "garvis",
+            "charvis",
+            "jervis",
+            "yarvis",
+            "zarvis",
+            "service"
+        )
+
+        fun isDefaultJarvisName(name: String): Boolean {
+            val clean = name.trim().lowercase(Locale.ROOT)
+            return clean.isEmpty() || clean in setOf("jarvis", "জার্ভিস", "জারভিস", "জারবিস")
+        }
+
+        private fun normalizeWakePhonetic(input: String): String {
+            return input.trim()
+                .lowercase(Locale.ROOT)
+                .replace('শ', 'স')
+                .replace('ষ', 'স')
+                .replace('য', 'জ')
+                .replace('ভ', 'ব')
+                .replace('ী', 'ি')
+                .replace('ূ', 'ু')
+                .replace('ণ', 'ন')
+                .replace("ড়", "র")
+                .replace("ড়", "র")
+                .replace("ঢ়", "র")
+                .replace("য়", "য়")
+                .replace("র্", "র")
+                .replace("ph", "f")
+                .replace("v", "b")
+                .replace("z", "j")
+        }
+
+        private fun editDistanceWithin(a: String, b: String, maxDist: Int): Boolean {
+            if (abs(a.length - b.length) > maxDist) return false
+            if (a == b) return true
+            val dp = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                var prev = dp[0]
+                dp[0] = i
+                var minRow = dp[0]
+                for (j in 1..b.length) {
+                    val temp = dp[j]
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                    prev = temp
+                    if (dp[j] < minRow) minRow = dp[j]
+                }
+                if (minRow > maxDist) return false
+            }
+            return dp[b.length] <= maxDist
+        }
+
+        fun extractAfterCustomWakeWord(raw: String, customAssistantName: String): Pair<Boolean, String?> {
+            val trimmedRaw = raw.trim()
+            val lower = trimmedRaw.lowercase(Locale.ROOT)
+            if (lower.isEmpty()) return false to null
+
+            if (isDefaultJarvisName(customAssistantName)) {
+                for (token in DEFAULT_JARVIS_WAKE_TOKENS) {
+                    val idx = lower.indexOf(token)
+                    if (idx >= 0) {
+                        val remainder = trimmedRaw.substring(idx + token.length)
+                            .trim()
+                            .trimStart(',', '।', '.', ':', '-', ' ')
+                            .trim()
+                        return true to remainder.ifBlank { null }
+                    }
+                }
+                return false to null
+            }
+
+            val customClean = customAssistantName.trim().lowercase(Locale.ROOT)
+            val customTokens = listOf(
+                "ও $customClean",
+                "এই $customClean",
+                "হেই $customClean",
+                "হে $customClean",
+                "হ্যালো $customClean",
+                "হাই $customClean",
+                "hey $customClean",
+                "hi $customClean",
+                "hello $customClean",
+                "ok $customClean",
+                customClean
+            )
+            for (token in customTokens) {
+                val idx = lower.indexOf(token)
+                if (idx >= 0) {
+                    val remainder = trimmedRaw.substring(idx + token.length)
+                        .trim()
+                        .trimStart(',', '।', '.', ':', '-', ' ')
+                        .trim()
+                    return true to remainder.ifBlank { null }
+                }
+            }
+
+            // Single-word phonetic / light spelling tolerance for custom Bengali/English assistant names
+            val targetSkeleton = normalizeWakePhonetic(customClean).replace(Regex("""[\s\-_]+"""), "")
+            if (targetSkeleton.length >= 3 && !customClean.contains(' ')) {
+                val wordMatches = Regex("""[^\s,।.!?:;'"-]+""").findAll(trimmedRaw).toList()
+                for (m in wordMatches) {
+                    val candSkeleton = normalizeWakePhonetic(m.value)
+                    val maxDist = if (targetSkeleton.length >= 4) 1 else 0
+                    if (candSkeleton == targetSkeleton ||
+                        (maxDist > 0 && editDistanceWithin(candSkeleton, targetSkeleton, maxDist))
+                    ) {
+                        val remainder = trimmedRaw.substring(m.range.last + 1)
+                            .trim()
+                            .trimStart(',', '।', '.', ':', '-', ' ')
+                            .trim()
+                        return true to remainder.ifBlank { null }
+                    }
+                }
+            }
+            return false to null
+        }
+
         fun isFemaleVoice(voiceName: String): Boolean {
             return FEMALE_VOICES.any { it.equals(voiceName.trim(), ignoreCase = true) }
+        }
+
+        internal fun synthesizeTwoToneCuePcm(
+            firstFreqHz: Double,
+            secondFreqHz: Double,
+            noteSeconds: Double = 0.060,
+            amplitude: Double = 0.28
+        ): ByteArray {
+            val sr = TTS_SAMPLE_RATE
+            val noteSamples = (sr * noteSeconds).toInt().coerceAtLeast(1)
+            val totalSamples = noteSamples * 2
+            val pcm = ByteArray(totalSamples * 2)
+            for (i in 0 until totalSamples) {
+                val inSecond = i >= noteSamples
+                val localIdx = if (inSecond) i - noteSamples else i
+                val freq = if (inSecond) secondFreqHz else firstFreqHz
+                val t = localIdx.toDouble() / sr
+                val progress = localIdx.toDouble() / noteSamples
+                val env = sin(PI * progress).coerceIn(0.0, 1.0)
+                val sample = (sin(2.0 * PI * freq * t) * env * amplitude * Short.MAX_VALUE).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                pcm[i * 2] = (sample and 0xFF).toByte()
+                pcm[i * 2 + 1] = ((sample ushr 8) and 0xFF).toByte()
+            }
+            return pcm
+        }
+
+        internal fun matchesVoiceGenderCode(voiceName: String, features: Set<String>?, wantFemale: Boolean): Boolean {
+            val lower = voiceName.lowercase(Locale.ROOT)
+            val featuresJoined = features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+            val voiceCode = Regex("""(?:^|-)x-([a-z0-9]+)(?:-|#|$)""")
+                .find(lower)
+                ?.groupValues
+                ?.getOrNull(1)
+                .orEmpty()
+            val tokens = lower.split('-', '_', '#', '.', ' ').filter { it.isNotBlank() }
+
+            val femaleCodes = setOf(
+                "bnf", "bnd", "bna", "bnc", "bnx", "baf", "banf", "bap", "bas", "ban",
+                "f00", "f01", "f02", "f03", "f04", "f05", "sfg", "tpf", "iog", "tpc", "xaf", "iol_f", "nwf",
+                "gba", "gbc", "ena", "enc", "ene", "sfb"
+            )
+            val maleCodes = setOf(
+                "bnm", "bne", "bnb", "bnj", "bin", "bam", "bad", "bar",
+                "m00", "m01", "m02", "m03", "m04", "iom", "tpd", "iol", "iob", "xam",
+                "gbb", "gbd", "rjs", "enb", "end"
+            )
+
+            val looksFemale = lower.contains("female") ||
+                lower.contains("woman") ||
+                featuresJoined.contains("female") ||
+                lower.contains("-f-") ||
+                lower.contains("_f_") ||
+                lower.endsWith("f-local") ||
+                lower.endsWith("f-network") ||
+                voiceCode in femaleCodes ||
+                tokens.any { it in femaleCodes }
+
+            val looksMale = (lower.contains("male") && !lower.contains("female")) ||
+                (featuresJoined.contains("male") && !featuresJoined.contains("female")) ||
+                lower.contains("-m-") ||
+                lower.contains("_m_") ||
+                lower.endsWith("m-local") ||
+                lower.endsWith("m-network") ||
+                voiceCode in maleCodes ||
+                tokens.any { it in maleCodes }
+
+            return if (wantFemale) looksFemale && !looksMale else looksMale && !looksFemale
         }
 
         /**

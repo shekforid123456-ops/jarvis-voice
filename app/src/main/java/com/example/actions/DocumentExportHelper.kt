@@ -161,15 +161,25 @@ data class DocxDesignOptions(
             if (trimmed.isEmpty()) return "Calibri"
             val lower = trimmed.lowercase(Locale.US)
             return when {
-                lower.contains("times") -> "Times New Roman"
+                lower.contains("nikosh") -> "Nikosh"
+                lower.contains("kalpurush") -> "Kalpurush"
+                lower.contains("solaiman") -> "SolaimanLipi"
+                lower.contains("sutonny") || lower.contains("bijoy") -> "SutonnyMJ"
+                lower.contains("siyam") -> "Siyam Rupali"
+                lower.contains("adorsho") -> "AdorshoLipi"
+                lower.contains("noto serif") -> "Noto Serif Bengali"
+                lower.contains("hind") -> "Hind Siliguri"
+                lower.contains("noto") || lower.contains("bengali") -> "Noto Sans Bengali"
+                lower.contains("playfair") -> "Playfair Display"
+                lower.contains("eb garamond") || lower == "garamond" -> "EB Garamond"
+                lower.contains("times") || lower.contains("tinos") -> "Times New Roman"
                 lower.contains("georgia") -> "Georgia"
-                lower.contains("palatino") || lower.contains("garamond") || lower.contains("book") -> "Palatino Linotype"
+                lower.contains("palatino") || lower.contains("book") -> "Palatino Linotype"
                 lower.contains("serif") && !lower.contains("sans") -> "Times New Roman"
                 lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") -> "Courier New"
-                lower.contains("arial") || lower.contains("helvetica") -> "Arial"
+                lower.contains("arial") || lower.contains("arimo") || lower.contains("helvetica") -> "Arial"
                 lower.contains("verdana") || lower.contains("tahoma") -> "Verdana"
                 lower.contains("cambria") -> "Cambria"
-                lower.contains("noto") || lower.contains("solaiman") || lower.contains("kalpurush") || lower.contains("bengali") -> "Noto Sans Bengali"
                 trimmed.matches(Regex("^[A-Za-z0-9\\s-]{2,40}$")) -> trimmed
                 else -> "Calibri"
             }
@@ -285,7 +295,7 @@ object DocumentExportHelper {
         val outFile = File(outDir, fileName)
 
         val fileBytes: ByteArray = when (format) {
-            DocumentExportFormat.PDF -> buildPdfBytes(cleanTitle, bodyText, imagePath)
+            DocumentExportFormat.PDF -> buildPdfBytes(context, cleanTitle, bodyText, imagePath, designOptions)
             DocumentExportFormat.WORD -> {
                 var pngBytes: ByteArray? = null
                 var imgW = 520
@@ -399,12 +409,23 @@ object DocumentExportHelper {
         }.getOrDefault(false)
     }
 
-    private fun buildPdfBytes(title: String, bodyText: String, imagePath: String?): ByteArray {
+    private fun buildPdfBytes(
+        context: Context,
+        title: String,
+        bodyText: String,
+        imagePath: String?,
+        designOptions: DocxDesignOptions = DocxDesignOptions()
+    ): ByteArray {
+        val design = designOptions.normalized()
         val pageWidth = 595
         val pageHeight = 842
         val marginH = 44
-        val marginV = 48
+        val marginV = 46
         val contentWidth = pageWidth - marginH * 2
+
+        val bgColorInt = runCatching { Color.parseColor("#${design.pageBgHex}") }.getOrElse { Color.WHITE }
+        val accentColorInt = runCatching { Color.parseColor("#${design.accentHex}") }.getOrElse { Color.parseColor("#1E3A8A") }
+        val bannerBgInt = runCatching { Color.parseColor("#${design.bannerFillHex}") }.getOrElse { Color.parseColor("#E8EFFB") }
 
         val document = PdfDocument()
         var pageNumber = 1
@@ -413,38 +434,72 @@ object DocumentExportHelper {
         var canvas = page.canvas
         var cursorY = marginV.toFloat()
 
+        fun drawPageChrome(targetCanvas: Canvas) {
+            val bgPaint = Paint().apply {
+                color = bgColorInt
+                style = Paint.Style.FILL
+            }
+            targetCanvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), bgPaint)
+            if (design.borderStyle != "none") {
+                val borderPaint = Paint().apply {
+                    color = accentColorInt
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.6f
+                }
+                targetCanvas.drawRect(22f, 22f, pageWidth - 22f, pageHeight - 22f, borderPaint)
+                if (design.borderStyle == "double") {
+                    borderPaint.strokeWidth = 0.8f
+                    targetCanvas.drawRect(26f, 26f, pageWidth - 26f, pageHeight - 26f, borderPaint)
+                }
+            }
+        }
+
+        drawPageChrome(canvas)
+
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 18f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = accentColorInt
+            textSize = 17f
+            typeface = DocumentFontCatalog.resolvePdfTypeface(context, design.fontFamily, bold = true, sampleText = title)
         }
         val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#475569")
-            textSize = 10f
+            textSize = 9.5f
+            typeface = DocumentFontCatalog.resolvePdfTypeface(context, design.fontFamily)
         }
         val dividerPaint = Paint().apply {
-            color = Color.parseColor("#CBD5E1")
+            color = accentColorInt
+            alpha = 110
             strokeWidth = 1.2f
         }
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E293B")
-            textSize = 12f
+
+        val rawLines = bodyText.replace("\r\n", "\n").lines()
+        val firstNonBlank = rawLines.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val skipRedundantTitle = firstNonBlank.startsWith("[BANNER]") ||
+            firstNonBlank.startsWith("[CENTER]") ||
+            firstNonBlank.startsWith("# ") ||
+            firstNonBlank.equals(title.trim(), ignoreCase = true)
+
+        if (!skipRedundantTitle && title.isNotBlank()) {
+            val titleLayout = StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, contentWidth - 20)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build()
+            val bannerH = titleLayout.height + 20f
+            val bannerPaint = Paint().apply { color = bannerBgInt; style = Paint.Style.FILL }
+            val bannerBorder = Paint().apply { color = accentColorInt; style = Paint.Style.STROKE; strokeWidth = 1.2f }
+            canvas.drawRect(marginH.toFloat(), cursorY, (pageWidth - marginH).toFloat(), cursorY + bannerH, bannerPaint)
+            canvas.drawRect(marginH.toFloat(), cursorY, (pageWidth - marginH).toFloat(), cursorY + bannerH, bannerBorder)
+            canvas.save()
+            canvas.translate(marginH + 10f, cursorY + 10f)
+            titleLayout.draw(canvas)
+            canvas.restore()
+            cursorY += bannerH + 10f
         }
 
-        val titleLayout = StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, contentWidth)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .build()
-        canvas.save()
-        canvas.translate(marginH.toFloat(), cursorY)
-        titleLayout.draw(canvas)
-        canvas.restore()
-        cursorY += titleLayout.height + 6f
-
         val timestamp = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
-        canvas.drawText("Prepared by Jarvis Voice • $timestamp", marginH.toFloat(), cursorY + 10f, subtitlePaint)
-        cursorY += 20f
+        canvas.drawText("Jarvis Voice • $timestamp", marginH.toFloat(), cursorY + 9f, subtitlePaint)
+        cursorY += 16f
         canvas.drawLine(marginH.toFloat(), cursorY, (pageWidth - marginH).toFloat(), cursorY, dividerPaint)
-        cursorY += 18f
+        cursorY += 14f
 
         fun newPage() {
             document.finishPage(page)
@@ -452,13 +507,14 @@ object DocumentExportHelper {
             pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
             page = document.startPage(pageInfo)
             canvas = page.canvas
+            drawPageChrome(canvas)
             cursorY = marginV.toFloat()
         }
 
         if (!imagePath.isNullOrBlank() && File(imagePath).exists()) {
             val bmp = BitmapFactory.decodeFile(imagePath)
             if (bmp != null) {
-                val maxImgHeight = 320f
+                val maxImgHeight = 290f
                 val scale = minOf(contentWidth.toFloat() / bmp.width.coerceAtLeast(1), maxImgHeight / bmp.height.coerceAtLeast(1))
                 val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
                 val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
@@ -468,43 +524,129 @@ object DocumentExportHelper {
                 val destRect = Rect(marginH, cursorY.toInt(), marginH + drawW, cursorY.toInt() + drawH)
                 canvas.drawBitmap(bmp, null, destRect, null)
                 bmp.recycle()
-                cursorY += drawH + 18f
+                cursorY += drawH + 16f
             }
         }
 
-        val cleanBody = bodyText.replace("\r\n", "\n")
-            .lines()
-            .joinToString("\n") { line ->
-                line.trimEnd()
-                    .replace("[BANNER]", "")
-                    .replace("[CENTER]", "")
-                    .replace("[RIGHT]", "")
-                    .replace("[ITALIC]", "")
-                    .replace("[SPLIT]", "")
-                    .replace("||", "   |   ")
-                    .replace(Regex("""^\s*#{1,3}\s+"""), "")
-                    .trimStart()
+        for (rawLine in rawLines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                cursorY += 8f
+                if (cursorY > pageHeight - marginV) newPage()
+                continue
             }
-            .trim()
-        if (cleanBody.isNotEmpty()) {
-            val bodyLayout = StaticLayout.Builder.obtain(cleanBody, 0, cleanBody.length, bodyPaint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(4f, 1.15f)
+            if (trimmed == "---" || trimmed == "===") {
+                if (cursorY + 12f > pageHeight - marginV) newPage()
+                canvas.drawLine(marginH.toFloat(), cursorY + 4f, (pageWidth - marginH).toFloat(), cursorY + 4f, dividerPaint)
+                cursorY += 12f
+                continue
+            }
+
+            if (trimmed.startsWith("[SPLIT]")) {
+                val splitParts = trimmed.removePrefix("[SPLIT]").trim().split("||", limit = 2)
+                val left = splitParts.getOrNull(0)?.trim().orEmpty()
+                val right = splitParts.getOrNull(1)?.trim().orEmpty()
+                val halfW = (contentWidth / 2) - 6
+                val splitPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#1E293B")
+                    textSize = 10.5f
+                    typeface = DocumentFontCatalog.resolvePdfTypeface(context, design.fontFamily, sampleText = left + right)
+                }
+                val lLayout = StaticLayout.Builder.obtain(left, 0, left.length, splitPaint, halfW).build()
+                val rLayout = StaticLayout.Builder.obtain(right, 0, right.length, splitPaint, halfW)
+                    .setAlignment(Layout.Alignment.ALIGN_OPPOSITE)
+                    .build()
+                val blockH = maxOf(lLayout.height, rLayout.height).toFloat()
+                if (cursorY + blockH > pageHeight - marginV) newPage()
+                canvas.save()
+                canvas.translate(marginH.toFloat(), cursorY)
+                lLayout.draw(canvas)
+                canvas.restore()
+                canvas.save()
+                canvas.translate((marginH + halfW + 12).toFloat(), cursorY)
+                rLayout.draw(canvas)
+                canvas.restore()
+                cursorY += blockH + 6f
+                continue
+            }
+
+            val isBanner = trimmed.startsWith("[BANNER]")
+            val isCenter = trimmed.startsWith("[CENTER]")
+            val isRight = trimmed.startsWith("[RIGHT]")
+            val isItalic = trimmed.startsWith("[ITALIC]") || design.bodyItalic
+            val isHeading = trimmed.startsWith("## ") || trimmed.startsWith("# ")
+            val displayLine = trimmed
+                .removePrefix("[BANNER]")
+                .removePrefix("[CENTER]")
+                .removePrefix("[RIGHT]")
+                .removePrefix("[ITALIC]")
+                .removePrefix("## ")
+                .removePrefix("# ")
+                .replace("||", "  |  ")
+                .trim()
+
+            if (displayLine.isEmpty()) continue
+
+            val linePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isBanner || isCenter || isHeading) accentColorInt else Color.parseColor("#0F172A")
+                textSize = when {
+                    isBanner -> 14.5f
+                    isCenter -> 13f
+                    isHeading -> 12.8f
+                    else -> 11.4f
+                }
+                typeface = DocumentFontCatalog.resolvePdfTypeface(
+                    context = context,
+                    fontFamily = design.fontFamily,
+                    bold = (isBanner || isCenter || isHeading || isRight),
+                    italic = isItalic,
+                    sampleText = displayLine
+                )
+            }
+            val align = when {
+                isBanner || isCenter -> Layout.Alignment.ALIGN_CENTER
+                isRight -> Layout.Alignment.ALIGN_OPPOSITE
+                else -> Layout.Alignment.ALIGN_NORMAL
+            }
+            val layoutWidth = if (isBanner) contentWidth - 16 else contentWidth
+            val lineLayout = StaticLayout.Builder.obtain(displayLine, 0, displayLine.length, linePaint, layoutWidth)
+                .setAlignment(align)
+                .setLineSpacing(2.5f, 1.12f)
                 .build()
 
-            for (lineIndex in 0 until bodyLayout.lineCount) {
-                val lineTop = bodyLayout.getLineTop(lineIndex)
-                val lineBottom = bodyLayout.getLineBottom(lineIndex)
-                val lineHeight = (lineBottom - lineTop).toFloat()
-                if (cursorY + lineHeight > pageHeight - marginV) {
-                    newPage()
+            if (isBanner) {
+                val boxH = lineLayout.height + 16f
+                if (cursorY + boxH > pageHeight - marginV) newPage()
+                val bannerPaint = Paint().apply { color = bannerBgInt; style = Paint.Style.FILL }
+                val bannerBorder = Paint().apply { color = accentColorInt; style = Paint.Style.STROKE; strokeWidth = 1.2f }
+                canvas.drawRect(marginH.toFloat(), cursorY, (pageWidth - marginH).toFloat(), cursorY + boxH, bannerPaint)
+                canvas.drawRect(marginH.toFloat(), cursorY, (pageWidth - marginH).toFloat(), cursorY + boxH, bannerBorder)
+                canvas.save()
+                canvas.translate(marginH + 8f, cursorY + 8f)
+                lineLayout.draw(canvas)
+                canvas.restore()
+                cursorY += boxH + 8f
+            } else {
+                for (lineIdx in 0 until lineLayout.lineCount) {
+                    val top = lineLayout.getLineTop(lineIdx)
+                    val bottom = lineLayout.getLineBottom(lineIdx)
+                    val lineH = (bottom - top).toFloat()
+                    if (cursorY + lineH > pageHeight - marginV) {
+                        newPage()
+                    }
+                    val start = lineLayout.getLineStart(lineIdx)
+                    val end = lineLayout.getLineEnd(lineIdx)
+                    val sub = displayLine.substring(start, end).trimEnd('\n')
+                    val baseline = (lineLayout.getLineBaseline(lineIdx) - top).toFloat()
+                    val x = when (align) {
+                        Layout.Alignment.ALIGN_CENTER -> marginH + ((contentWidth - linePaint.measureText(sub)) / 2f).coerceAtLeast(0f)
+                        Layout.Alignment.ALIGN_OPPOSITE -> (pageWidth - marginH - linePaint.measureText(sub)).coerceAtLeast(marginH.toFloat())
+                        else -> marginH.toFloat()
+                    }
+                    canvas.drawText(sub, x, cursorY + baseline, linePaint)
+                    cursorY += lineH
                 }
-                val start = bodyLayout.getLineStart(lineIndex)
-                val end = bodyLayout.getLineEnd(lineIndex)
-                val lineText = cleanBody.substring(start, end).trimEnd('\n')
-                val baselineOffset = (bodyLayout.getLineBaseline(lineIndex) - lineTop).toFloat()
-                canvas.drawText(lineText, marginH.toFloat(), cursorY + baselineOffset, bodyPaint)
-                cursorY += lineHeight
+                cursorY += 4f
             }
         }
 
@@ -593,14 +735,33 @@ object DocumentExportHelper {
             writeZipEntry(zip, "word/settings.xml", settingsXml.toByteArray(Charsets.UTF_8))
 
             val escapedFont = escapeXml(design.fontFamily)
-            val fontTableXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
-                """<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""" +
-                """<w:font w:name="$escapedFont"><w:charset w:val="00"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>""" +
-                """<w:font w:name="Noto Sans Bengali"><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font>""" +
-                """</w:fonts>"""
+            val csFontName = DocumentFontCatalog.resolveCsFontForWord(design.fontFamily)
+            val escapedCsFont = escapeXml(csFontName)
+            val registeredFonts = (listOf(design.fontFamily, csFontName) + DocumentFontCatalog.supportedWordFontNames)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val fontTableXml = buildString {
+                append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+                append("""<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""")
+                registeredFonts.forEach { fName ->
+                    val familyAttr = when {
+                        fName.contains("Serif", ignoreCase = true) ||
+                            fName.contains("Times", ignoreCase = true) ||
+                            fName.contains("Georgia", ignoreCase = true) ||
+                            fName.contains("Garamond", ignoreCase = true) ||
+                            fName.contains("Palatino", ignoreCase = true) ||
+                            fName.contains("Playfair", ignoreCase = true) -> "roman"
+                        fName.contains("Courier", ignoreCase = true) -> "modern"
+                        else -> "swiss"
+                    }
+                    append("""<w:font w:name="${escapeXml(fName)}"><w:charset w:val="00"/><w:family w:val="$familyAttr"/><w:pitch w:val="variable"/></w:font>""")
+                }
+                append("""</w:fonts>""")
+            }
             writeZipEntry(zip, "word/fontTable.xml", fontTableXml.toByteArray(Charsets.UTF_8))
 
-            val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+            val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedCsFont"/>"""
             val bodyItalicXml = if (design.bodyItalic) "<w:i/><w:iCs/>" else ""
 
             val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
@@ -788,6 +949,7 @@ object DocumentExportHelper {
                     |</w:pgBorders>""".trimMargin().replace("\n", "")
                 } else ""
 
+                append("""<w:p><w:pPr>$pShd<w:spacing w:before="0" w:after="20"/></w:pPr></w:p>""")
                 append("""<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>$pageBorderXml</w:sectPr>""")
                 append("""</w:body></w:document>""")
             }
@@ -802,7 +964,8 @@ object DocumentExportHelper {
         design: DocxDesignOptions
     ) {
         val escapedFont = escapeXml(design.fontFamily)
-        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        val escapedCsFont = escapeXml(DocumentFontCatalog.resolveCsFontForWord(design.fontFamily))
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedCsFont"/>"""
         sb.append(
             """<w:tbl><w:tblPr>
             |<w:tblW w:w="9740" w:type="dxa"/>
@@ -832,12 +995,18 @@ object DocumentExportHelper {
         design: DocxDesignOptions
     ) {
         val escapedFont = escapeXml(design.fontFamily)
-        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        val escapedCsFont = escapeXml(DocumentFontCatalog.resolveCsFontForWord(design.fontFamily))
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedCsFont"/>"""
         sb.append(
             """<w:tbl><w:tblPr>
             |<w:tblW w:w="9740" w:type="dxa"/>
             |<w:tblBorders>
-            |<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
+            |<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+            |<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+            |<w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+            |<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+            |<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+            |<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>
             |</w:tblBorders></w:tblPr>
             |<w:tblGrid><w:gridCol w:w="4870"/><w:gridCol w:w="4870"/></w:tblGrid>
             |<w:tr>
@@ -849,7 +1018,8 @@ object DocumentExportHelper {
             |<w:p><w:pPr><w:spacing w:before="30" w:after="40"/><w:jc w:val="right"/></w:pPr>
             |<w:r><w:rPr>$rFontsXml<w:color w:val="1E293B"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>
             |<w:t xml:space="preserve">${escapeXml(rightText)}</w:t></w:r></w:p></w:tc>
-            |</w:tr></w:tbl>""".trimMargin().replace("\n", "")
+            |</w:tr></w:tbl>
+            |<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/><w:spacing w:before="0" w:after="20"/></w:pPr></w:p>""".trimMargin().replace("\n", "")
         )
     }
 
@@ -859,7 +1029,8 @@ object DocumentExportHelper {
         design: DocxDesignOptions = DocxDesignOptions()
     ) {
         val escapedFont = escapeXml(design.fontFamily)
-        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedFont"/>"""
+        val escapedCsFont = escapeXml(DocumentFontCatalog.resolveCsFontForWord(design.fontFamily))
+        val rFontsXml = """<w:rFonts w:ascii="$escapedFont" w:hAnsi="$escapedFont" w:cs="$escapedCsFont"/>"""
         val colCount = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: return
         val totalTableTwips = 9740
         val colWidthTwips = (totalTableTwips / colCount).coerceAtLeast(900)
@@ -894,7 +1065,7 @@ object DocumentExportHelper {
             }
             sb.append("</w:tr>")
         }
-        sb.append("</w:tbl>")
+        sb.append("""</w:tbl><w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="${design.pageBgHex}"/><w:spacing w:before="0" w:after="40"/></w:pPr></w:p>""")
     }
 
     fun buildXlsxBytes(sheetTitle: String, rows: List<List<String>>): ByteArray {
@@ -1358,22 +1529,57 @@ object DocumentExportHelper {
             }
             val xml = documentXml ?: return ""
             val doc = newSafeDocumentBuilder().parse(ByteArrayInputStream(xml))
-            val paragraphs = doc.getElementsByTagName("w:p")
-            val sb = StringBuilder()
-            for (i in 0 until paragraphs.length) {
-                val pNode = paragraphs.item(i) as? Element ?: continue
-                val textNodes = pNode.getElementsByTagName("w:t")
-                val line = StringBuilder()
-                for (j in 0 until textNodes.length) {
-                    line.append(textNodes.item(j).textContent.orEmpty())
+            val body = doc.getElementsByTagName("w:body").item(0) ?: return ""
+            val lines = mutableListOf<String>()
+
+            fun paragraphText(pElem: Element): String {
+                val tNodes = pElem.getElementsByTagName("w:t")
+                val sb = StringBuilder()
+                for (k in 0 until tNodes.length) {
+                    sb.append(tNodes.item(k).textContent.orEmpty())
                 }
-                val trimmed = line.toString().trim()
-                if (trimmed.isNotEmpty()) {
-                    if (sb.isNotEmpty()) sb.append('\n')
-                    sb.append(trimmed)
+                return sb.toString().trim()
+            }
+
+            val bodyChildren = body.childNodes
+            for (i in 0 until bodyChildren.length) {
+                val child = bodyChildren.item(i) as? Element ?: continue
+                when (child.nodeName) {
+                    "w:p" -> {
+                        val txt = paragraphText(child)
+                        if (txt.isNotEmpty()) lines.add(txt)
+                    }
+                    "w:tbl" -> {
+                        val trNodes = child.getElementsByTagName("w:tr")
+                        for (r in 0 until trNodes.length) {
+                            val tr = trNodes.item(r) as? Element ?: continue
+                            val tcList = tr.childNodes
+                            val cells = mutableListOf<String>()
+                            for (c in 0 until tcList.length) {
+                                val tc = tcList.item(c) as? Element ?: continue
+                                if (tc.nodeName != "w:tc") continue
+                                val pNodes = tc.getElementsByTagName("w:p")
+                                val cellText = buildString {
+                                    for (pIdx in 0 until pNodes.length) {
+                                        val p = pNodes.item(pIdx) as? Element ?: continue
+                                        val pt = paragraphText(p)
+                                        if (pt.isNotEmpty()) {
+                                            if (isNotEmpty()) append(' ')
+                                            append(pt)
+                                        }
+                                    }
+                                }
+                                cells.add(cellText)
+                            }
+                            if (cells.any { it.isNotEmpty() }) {
+                                if (cells.size == 1) lines.add(cells.first())
+                                else lines.add(cells.joinToString(" | "))
+                            }
+                        }
+                    }
                 }
             }
-            sb.toString()
+            lines.joinToString("\n")
         }.getOrElse { "" }
     }
 

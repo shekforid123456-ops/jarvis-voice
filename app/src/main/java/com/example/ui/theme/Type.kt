@@ -26,6 +26,25 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Medium)
 )
 
+val NotoSansBengaliFamily = FontFamily(
+    Font(R.font.noto_sans_bengali, FontWeight.Normal),
+    Font(R.font.noto_sans_bengali, FontWeight.Medium),
+    Font(R.font.noto_sans_bengali, FontWeight.SemiBold),
+    Font(R.font.noto_sans_bengali, FontWeight.Bold)
+)
+
+val NotoSerifBengaliFamily = FontFamily(
+    Font(R.font.noto_serif_bengali, FontWeight.Normal),
+    Font(R.font.noto_serif_bengali, FontWeight.SemiBold),
+    Font(R.font.noto_serif_bengali, FontWeight.Bold)
+)
+
+val HindSiliguriFamily = FontFamily(
+    Font(R.font.hind_siliguri, FontWeight.Normal),
+    Font(R.font.hind_siliguri, FontWeight.Medium),
+    Font(R.font.hind_siliguri, FontWeight.SemiBold)
+)
+
 val JarvisTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = SpaceGroteskFamily,

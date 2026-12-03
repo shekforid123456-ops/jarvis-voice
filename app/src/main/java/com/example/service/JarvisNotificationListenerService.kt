@@ -113,6 +113,10 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         ) ?: return
 
         val appLabel = resolveAppLabel(pkg)
+        if (!NotificationClassifier.isAllowedLiveNotification(pkg, appLabel, classified.eventType, isSelfTest)) {
+            return
+        }
+
         val sender = extracted.lastAuthor
             ?.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in setOf("you", "me", "আপনি", "আমি") && title.isEmpty() }
             ?: title.ifEmpty { appLabel }

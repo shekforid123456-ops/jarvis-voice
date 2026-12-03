@@ -146,12 +146,14 @@ class JarvisAlwaysOnService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (isBn) "জার্ভিস লক-স্ক্রিনে সক্রিয়" else "Jarvis Lock-Screen Active"
+        val prefs = JarvisCoordinator.getInstance(applicationContext).uiState.value.preferences
+        val botName = prefs.effectiveAssistantName(isBn)
+        val title = if (isBn) "$botName লক-স্ক্রিনে সক্রিয়" else "$botName Lock-Screen Active"
         val body = when (status) {
             AssistantStatus.LISTENING -> if (isBn) "শুনছি… আপনার কথা বলুন" else "Listening for your command…"
-            AssistantStatus.THINKING -> if (isBn) "জার্ভিস ভাবছে…" else "Jarvis is thinking…"
-            AssistantStatus.SPEAKING -> if (isBn) "জার্ভিস উত্তর দিচ্ছে…" else "Jarvis is speaking…"
-            else -> if (isBn) "ফোন লক থাকলেও \"জার্ভিস\" বললেই উত্তর দেবে।" else "Say \"Jarvis\" anytime, even when locked."
+            AssistantStatus.THINKING -> if (isBn) "$botName ভাবছে…" else "$botName is thinking…"
+            AssistantStatus.SPEAKING -> if (isBn) "$botName উত্তর দিচ্ছে…" else "$botName is speaking…"
+            else -> if (isBn) "ফোন লক থাকলেও \"$botName\" বললেই উত্তর দেবে।" else "Say \"$botName\" anytime, even when locked."
         }
         val stopLabel = if (isBn) "বন্ধ করুন" else "Stop"
 

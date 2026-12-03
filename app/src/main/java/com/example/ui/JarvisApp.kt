@@ -6,11 +6,20 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,10 +30,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +62,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -67,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,12 +88,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,11 +110,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.actions.ExportedDocumentResult
 import com.example.data.local.EventType
+import com.example.ui.components.JarvisOrb
 import com.example.ui.screens.ControlsScreen
 import com.example.ui.screens.InboxBriefingScreen
 import com.example.ui.screens.JarvisConsoleScreen
 import com.example.ui.screens.MemoryLearningScreen
 import com.example.ui.screens.QuickControlsSheetDialog
+import com.example.ui.theme.NotoSansBengaliFamily
+import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class JarvisTab {
@@ -232,8 +254,11 @@ fun JarvisApp(
     }
 
     val isBn = uiState.preferences.languageCode.startsWith("bn")
+    val botName = uiState.preferences.effectiveAssistantName(isBn)
+    val userTitle = uiState.preferences.effectiveUserTitle(isBn)
     var showNotificationGuide by remember { mutableStateOf(false) }
     var showSystemMenu by rememberSaveable { mutableStateOf(false) }
+    var showLaunchGraphic by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(uiState.isNotificationAccessEnabled) {
         if (uiState.isNotificationAccessEnabled) {
@@ -282,7 +307,7 @@ fun JarvisApp(
                                 selected = isSelected,
                                 onClick = { currentTab = tab },
                                 icon = { TabIcon(tab = tab, selected = isSelected, unreadCount = uiState.unreadCount) },
-                                label = { Text(tabLabel(tab, isBn)) },
+                                label = { Text(tabLabel(tab, isBn, botName)) },
                                 modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
                             )
                         }
@@ -321,7 +346,7 @@ fun JarvisApp(
                                     )
                                 }
                                 Text(
-                                    text = tabLabel(currentTab, isBn),
+                                    text = tabLabel(currentTab, isBn, botName),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f)
@@ -399,7 +424,7 @@ fun JarvisApp(
                             viewModel.copyTextToClipboard(text)
                             uiScope.launch {
                                 snackbarHostState.showSnackbar(
-                                    if (isBn) "বস, লেখাটি কপি করা হয়েছে।" else "Copied to clipboard."
+                                    if (isBn) "$userTitle, লেখাটি কপি করা হয়েছে।" else "Copied to clipboard."
                                 )
                             }
                         },
@@ -444,6 +469,10 @@ fun JarvisApp(
                         onConsumePrefill = { viewModel.consumePrefillDraft() },
                         onClearChat = { viewModel.clearChatHistory() },
                         onOpenSystemMenu = { showSystemMenu = true },
+                        selectedFontId = uiState.selectedDocumentFontId,
+                        selectedPresetId = uiState.selectedPaperPresetId,
+                        onSelectFontId = { viewModel.setDocumentFontId(it) },
+                        onSelectPresetId = { viewModel.setPaperPresetId(it) },
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -516,12 +545,17 @@ fun JarvisApp(
                             if (viewModel.copyAppCheckDebugToken()) {
                                 uiScope.launch {
                                     snackbarHostState.showSnackbar(
-                                        if (isBn) "বস, App Check ডিবাগ টোকেন কপি হয়েছে।" else "App Check debug token copied."
+                                        if (isBn) "$userTitle, App Check ডিবাগ টোকেন কপি হয়েছে।" else "App Check debug token copied."
                                     )
                                 }
                             }
                         },
+                        onShareAppCheckToken = {
+                            viewModel.shareAppCheckDebugToken()
+                        },
                         onOpenFirebaseAppCheck = { viewModel.openFirebaseAppCheckConsole() },
+                        onAssistantNameSave = { viewModel.setAssistantName(it) },
+                        onUserTitleSave = { viewModel.setUserTitle(it) },
                         onClearChatHistory = { viewModel.clearChatHistory() },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -529,6 +563,18 @@ fun JarvisApp(
                 }
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showLaunchGraphic,
+            exit = fadeOut(animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        ) {
+            JarvisLaunchOverlay(
+                isBn = isBn,
+                assistantName = botName,
+                userTitle = userTitle,
+                onDismiss = { showLaunchGraphic = false }
+            )
         }
     }
 
@@ -577,11 +623,12 @@ fun JarvisApp(
                 if (viewModel.copyAppCheckDebugToken()) {
                     uiScope.launch {
                         snackbarHostState.showSnackbar(
-                            if (isBn) "বস, ডিবাগ টোকেন কপি হয়েছে।" else "Debug token copied."
+                            if (isBn) "$userTitle, ডিবাগ টোকেন কপি হয়েছে।" else "Debug token copied."
                         )
                     }
                 }
             },
+            onShareToken = { viewModel.shareAppCheckDebugToken() },
             onOpenConsole = { viewModel.openFirebaseAppCheckConsole() },
             onDismiss = { viewModel.dismissAppCheckHelpDialog() }
         )
@@ -691,6 +738,7 @@ private fun AppCheckSetupDialog(
     debugToken: String?,
     projectId: String,
     onCopyToken: () -> Unit,
+    onShareToken: () -> Unit,
     onOpenConsole: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -712,9 +760,9 @@ private fun AppCheckSetupDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = if (isBn) {
-                        "ফোনে সরাসরি APK ইনস্টল করায় Firebase নিরাপত্তার কারণে আপনার ফোনের ডিবাগ টোকেনটি একবার অনুমতি দিতে হবে:"
+                        "অন্য কারো ফোনে ইনস্টল করলে ওই ফোনে আপনার জিমেইল লগইন করার দরকার নেই। সেই ফোন থেকে টোকেন শেয়ার করে আপনার নিজের ফোনের Firebase Console-এ বসালেই চলবে:"
                     } else {
-                        "Because this APK was installed outside Google Play, add this device's App Check debug token once in Firebase Console:"
+                        "Because this APK was installed outside Google Play, add this device's debug token once in your Firebase Console:"
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -737,15 +785,25 @@ private fun AppCheckSetupDialog(
                 val projectLabel = projectId.ifBlank { "Firebase" }
                 Text(
                     text = if (isBn) {
-                        "১. নিচের \"টোকেন কপি করুন\" চাপুন।\n২. \"Firebase App Check খুলুন\" দিয়ে $projectLabel প্রজেক্টে যান → Jarvis Voice অ্যাপের ডানদিকে ⋮ (৩ ডট) → Manage debug tokens → Add debug token-এ পেস্ট করে Save দিন।"
+                        "১. অন্য ফোন হলে \"টোকেন শেয়ার করুন\" দিয়ে WhatsApp/Messenger-এ নিজের ফোনে পাঠান (নিজের ফোন হলে \"কপি করুন\" চাপুন)।\n২. এবার আপনার নিজের ফোন/পিসি থেকে Firebase ($projectLabel) → App Check → Jarvis Voice (⋮) → Manage debug tokens → Add debug token-এ বসিয়ে Save দিন।"
                     } else {
-                        "1. Tap \"Copy Token\".\n2. Open Firebase App Check ($projectLabel) → tap ⋮ on Jarvis Voice → Manage debug tokens → Add debug token → paste and Save."
+                        "1. Tap Share Token (if on another phone) or Copy Token.\n2. On your developer phone/PC, open Firebase ($projectLabel) → App Check → Jarvis Voice (⋮) → Manage debug tokens → Add debug token → paste and Save."
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!debugToken.isNullOrBlank()) {
                         Button(
+                            onClick = onShareToken,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dialog_share_appcheck_token")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isBn) "১. টোকেন শেয়ার করুন (নিজের ফোনে)" else "1. Share Debug Token")
+                        }
+                        OutlinedButton(
                             onClick = onCopyToken,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -753,7 +811,7 @@ private fun AppCheckSetupDialog(
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isBn) "১. টোকেন কপি করুন" else "1. Copy Debug Token")
+                            Text(if (isBn) "টোকেন কপি করুন" else "Copy Debug Token")
                         }
                     }
                     OutlinedButton(
@@ -878,11 +936,192 @@ private fun TabIcon(
 }
 
 @Composable
-private fun tabLabel(tab: JarvisTab, isBn: Boolean): String {
+private fun tabLabel(tab: JarvisTab, isBn: Boolean, assistantName: String): String {
     return when (tab) {
-        JarvisTab.CONSOLE -> if (isBn) "জার্ভিস" else stringResource(R.string.nav_jarvis)
-        JarvisTab.INBOX -> if (isBn) "কল ও SMS" else stringResource(R.string.nav_inbox)
+        JarvisTab.CONSOLE -> assistantName
+        JarvisTab.INBOX -> if (isBn) "কল ও মেসেজ" else stringResource(R.string.nav_inbox)
         JarvisTab.MEMORY -> if (isBn) "স্মৃতি" else stringResource(R.string.nav_memory)
         JarvisTab.CONTROLS -> if (isBn) "নিয়ন্ত্রণ" else stringResource(R.string.nav_settings)
+    }
+}
+
+@Composable
+private fun JarvisLaunchOverlay(
+    isBn: Boolean,
+    assistantName: String,
+    userTitle: String,
+    onDismiss: () -> Unit
+) {
+    var progress by remember { mutableFloatStateOf(0.18f) }
+    val infiniteTransition = rememberInfiniteTransition(label = "jarvis_launch_hud")
+    val radarDeg by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing)
+        ),
+        label = "launch_radar_deg"
+    )
+
+    LaunchedEffect(Unit) {
+        val steps = 20
+        for (i in 1..steps) {
+            progress = 0.14f + (i / steps.toFloat()) * 0.86f
+            delay(65L)
+        }
+        delay(120L)
+        onDismiss()
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF050300),
+                        Color(0xFF120A02),
+                        Color(0xFF1D1003)
+                    )
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .testTag("jarvis_launch_overlay")
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height * 0.43f)
+            val gridStep = 36.dp.toPx()
+            val gridColor = Color(0xFFFFB300).copy(alpha = 0.055f)
+
+            var x = 0f
+            while (x <= size.width) {
+                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                x += gridStep
+            }
+            var y = 0f
+            while (y <= size.height) {
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                y += gridStep
+            }
+
+            // Atmospheric molten-gold radial HUD glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFFFD54F).copy(alpha = 0.24f),
+                        Color(0xFFD97706).copy(alpha = 0.10f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = size.minDimension * 0.68f
+                ),
+                radius = size.minDimension * 0.68f,
+                center = center
+            )
+
+            // Large precision golden orbital HUD rings & sweeping arc
+            val ring1R = 122.dp.toPx()
+            val ring2R = 158.dp.toPx()
+            drawCircle(
+                color = Color(0xFFFFB300).copy(alpha = 0.24f),
+                radius = ring1R,
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+            drawCircle(
+                color = Color(0xFFD97706).copy(alpha = 0.15f),
+                radius = ring2R,
+                center = center,
+                style = Stroke(width = 1.dp.toPx())
+            )
+            drawArc(
+                color = Color(0xFFFFE57F).copy(alpha = 0.78f),
+                startAngle = radarDeg,
+                sweepAngle = 78f,
+                useCenter = false,
+                topLeft = Offset(center.x - ring1R, center.y - ring1R),
+                size = androidx.compose.ui.geometry.Size(ring1R * 2f, ring1R * 2f),
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = Color(0xFFFF9100).copy(alpha = 0.62f),
+                startAngle = -radarDeg * 1.25f,
+                sweepAngle = 58f,
+                useCenter = false,
+                topLeft = Offset(center.x - ring2R, center.y - ring2R),
+                size = androidx.compose.ui.geometry.Size(ring2R * 2f, ring2R * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .padding(horizontal = 28.dp)
+                .widthIn(max = 360.dp)
+        ) {
+            JarvisOrb(
+                status = AssistantStatus.SPEAKING,
+                rmsLevel = 0.56f,
+                onClick = onDismiss,
+                orbSize = 154.dp
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = assistantName.uppercase(java.util.Locale.ROOT),
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 26.sp,
+                letterSpacing = 3.sp,
+                color = Color(0xFFFFF8E1)
+            )
+
+            Surface(
+                color = Color(0xFFFFB300).copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, Color(0xFFFFD54F).copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = if (isBn) {
+                        "স্মার্ট ভয়েস • কল ও মেসেজ • ডকুমেন্ট ও ফন্ট স্টুডিও"
+                    } else {
+                        "OMNI AI • VOICE • DOCUMENT & FONT STUDIO"
+                    },
+                    fontFamily = NotoSansBengaliFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFFFE082),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = Color(0xFFFFD54F),
+                trackColor = Color(0xFFFFB300).copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+            )
+
+            Text(
+                text = if (isBn) "আসসালামু আলাইকুম $userTitle, $assistantName প্রস্তুত হচ্ছে…" else "Initializing $assistantName Neural Core for $userTitle…",
+                fontFamily = NotoSansBengaliFamily,
+                fontSize = 12.sp,
+                color = Color(0xFFD6B88D)
+            )
+        }
     }
 }

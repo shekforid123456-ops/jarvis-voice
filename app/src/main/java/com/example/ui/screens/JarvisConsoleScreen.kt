@@ -112,6 +112,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -128,6 +129,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.actions.DocumentExportFormat
+import com.example.actions.DocumentFontCatalog
+import com.example.actions.PaperStylePreset
 import com.example.ai.PendingConfirmationContext
 import com.example.data.local.ChatMessageEntity
 import com.example.ui.AssistantStatus
@@ -174,9 +177,14 @@ fun JarvisConsoleScreen(
     onConsumePrefill: () -> Unit,
     onClearChat: () -> Unit = {},
     onOpenSystemMenu: () -> Unit = {},
+    selectedFontId: String = "AUTO",
+    selectedPresetId: String = "AUTO",
+    onSelectFontId: (String) -> Unit = {},
+    onSelectPresetId: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
+    val botName = uiState.preferences.effectiveAssistantName(isBn)
     val density = LocalDensity.current
     val isKeyboardOpen = WindowInsets.ime.getBottom(density) > with(density) { 80.dp.roundToPx() }
     var draftText by remember { mutableStateOf("") }
@@ -220,13 +228,27 @@ fun JarvisConsoleScreen(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            auraColor.copy(alpha = 0.09f),
-                            auraColor.copy(alpha = 0.025f),
+                            auraColor.copy(alpha = 0.11f),
+                            auraColor.copy(alpha = 0.03f),
                             Color.Transparent
                         ),
                         center = centerTop,
-                        radius = size.maxDimension * 0.55f
+                        radius = size.maxDimension * 0.60f
                     )
+                )
+                // Subtle cybernetic HUD orbital accent arcs in background
+                val arcCenter = Offset(size.width * 0.5f, size.height * 0.14f)
+                drawCircle(
+                    color = auraColor.copy(alpha = 0.06f),
+                    radius = size.minDimension * 0.44f,
+                    center = arcCenter,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                drawCircle(
+                    color = auraColor.copy(alpha = 0.04f),
+                    radius = size.minDimension * 0.66f,
+                    center = arcCenter,
+                    style = Stroke(width = 0.8.dp.toPx())
                 )
             }
     ) {
@@ -280,7 +302,7 @@ fun JarvisConsoleScreen(
                     ActiveWorkBanner(
                         visible = uiState.isEditingDocument || uiState.statusDetailText.isNotBlank(),
                         detailText = uiState.statusDetailText.ifBlank {
-                            if (isBn) "জার্ভিস কাজ করছে…" else "Jarvis is processing…"
+                            if (isBn) "$botName কাজ করছে…" else "$botName is processing…"
                         }
                     )
                     if (uiState.preferences.wakeWordEnabled && !uiState.hasMicPermission) {
@@ -313,6 +335,9 @@ fun JarvisConsoleScreen(
                         fileName = uiState.pendingAttachmentName,
                         mimeType = uiState.pendingAttachmentMime,
                         isBn = isBn,
+                        selectedFontId = selectedFontId,
+                        selectedPresetId = selectedPresetId,
+                        onOpenFontStudio = { showDocStudioDialog = true },
                         onOpenEditDialog = { showEditPaperDialog = true },
                         onQuickAnalyze = {
                             onSendText(
@@ -341,6 +366,7 @@ fun JarvisConsoleScreen(
                         draftText = draftText,
                         onDraftChange = { draftText = it },
                         isBn = isBn,
+                        assistantName = botName,
                         isKeyboardOpen = isKeyboardOpen,
                         isListening = uiState.assistantStatus == AssistantStatus.LISTENING,
                         isThinking = uiState.assistantStatus == AssistantStatus.THINKING,
@@ -387,7 +413,7 @@ fun JarvisConsoleScreen(
                 ActiveWorkBanner(
                     visible = uiState.isEditingDocument || uiState.statusDetailText.isNotBlank(),
                     detailText = uiState.statusDetailText.ifBlank {
-                        if (isBn) "জার্ভিস কাজ করছে…" else "Jarvis is processing…"
+                        if (isBn) "$botName কাজ করছে…" else "$botName is processing…"
                     }
                 )
 
@@ -425,6 +451,9 @@ fun JarvisConsoleScreen(
                     fileName = uiState.pendingAttachmentName,
                     mimeType = uiState.pendingAttachmentMime,
                     isBn = isBn,
+                    selectedFontId = selectedFontId,
+                    selectedPresetId = selectedPresetId,
+                    onOpenFontStudio = { showDocStudioDialog = true },
                     onOpenEditDialog = { showEditPaperDialog = true },
                     onQuickAnalyze = {
                         onSendText(
@@ -454,6 +483,7 @@ fun JarvisConsoleScreen(
                     draftText = draftText,
                     onDraftChange = { draftText = it },
                     isBn = isBn,
+                    assistantName = botName,
                     isKeyboardOpen = isKeyboardOpen,
                     isListening = uiState.assistantStatus == AssistantStatus.LISTENING,
                     isThinking = uiState.assistantStatus == AssistantStatus.THINKING,
@@ -496,6 +526,10 @@ fun JarvisConsoleScreen(
         DocumentStudioDialog(
             isBn = isBn,
             hasAttachment = uiState.pendingAttachmentUri != null,
+            selectedFontId = selectedFontId,
+            selectedPresetId = selectedPresetId,
+            onSelectFontId = onSelectFontId,
+            onSelectPresetId = onSelectPresetId,
             onPickFileToConvert = {
                 showDocStudioDialog = false
                 onPickFileClick()
@@ -552,27 +586,28 @@ fun JarvisConsoleScreen(
 
 @Composable
 private fun resolveStatusText(uiState: JarvisUiState, isBn: Boolean): String {
+    val botName = uiState.preferences.effectiveAssistantName(isBn)
     return when (uiState.assistantStatus) {
         AssistantStatus.IDLE -> when {
             uiState.isWakeWordListening && uiState.partialTranscript.isNotBlank() -> uiState.partialTranscript
             uiState.isVoiceConversationActive && isBn -> "ভয়েস চ্যাট চালু — শুনছি…"
             uiState.isVoiceConversationActive -> "Voice chat active — listening…"
             uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive && isBn ->
-                "\"জার্ভিস\" বললে শুনবে • লিখলে লেখা"
+                "\"$botName\" বললে শুনবে • লিখলে লেখা"
             uiState.isWakeWordListening && uiState.isAlwaysOnServiceActive ->
-                "Say \"Jarvis\" to talk"
-            uiState.isWakeWordListening && isBn -> "\"জার্ভিস\" বললে কথা বলবে"
-            uiState.isWakeWordListening -> "Say \"Jarvis\" to start voice"
-            isBn -> "জার্ভিস প্রস্তুত"
-            else -> stringResource(R.string.status_idle)
+                "Say \"$botName\" to talk"
+            uiState.isWakeWordListening && isBn -> "\"$botName\" বললে কথা বলবে"
+            uiState.isWakeWordListening -> "Say \"$botName\" to start voice"
+            isBn -> "$botName প্রস্তুত"
+            else -> "$botName ready"
         }
         AssistantStatus.LISTENING -> uiState.partialTranscript.ifBlank {
             if (isBn) "শুনছি… আপনার কথা বলুন" else stringResource(R.string.status_listening)
         }
         AssistantStatus.THINKING -> uiState.statusDetailText.ifBlank {
-            if (isBn) "জার্ভিস ভাবছে…" else stringResource(R.string.status_thinking)
+            if (isBn) "$botName ভাবছে…" else "$botName is thinking…"
         }
-        AssistantStatus.SPEAKING -> if (isBn) "জার্ভিস বলছে…" else stringResource(R.string.status_speaking)
+        AssistantStatus.SPEAKING -> if (isBn) "$botName বলছে…" else "$botName is speaking…"
         AssistantStatus.AWAITING_CONFIRMATION -> if (isBn) "অনুমতির অপেক্ষায়" else stringResource(R.string.status_awaiting_confirm)
     }
 }
@@ -603,10 +638,10 @@ private fun JarvisCommandBar(
                     if (uiState.unreadCount > 0) {
                         if (isBn) "${uiState.unreadCount} নতুন বার্তা" else "${uiState.unreadCount} new alerts"
                     } else {
-                        if (isBn) "কল/SMS চালু" else "Listener ON"
+                        if (isBn) "কল/মেসেজ চালু" else "Listener ON"
                     }
                 } else {
-                    if (isBn) "কল/SMS বন্ধ" else "Listener OFF"
+                    if (isBn) "কল/মেসেজ বন্ধ" else "Listener OFF"
                 }
             )
             if (uiState.preferences.wakeWordEnabled) {
@@ -814,7 +849,7 @@ private fun WideHudStatusHeader(
                     text = if (uiState.isNotificationAccessEnabled) {
                         if (isBn) "লিসেনার চালু" else "Listener"
                     } else {
-                        if (isBn) "কল/SMS দিন" else "Listener"
+                        if (isBn) "কল/মেসেজ দিন" else "Listener"
                     },
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -1653,6 +1688,9 @@ private fun AttachedImageStrip(
     fileName: String?,
     mimeType: String?,
     isBn: Boolean,
+    selectedFontId: String = "AUTO",
+    selectedPresetId: String = "AUTO",
+    onOpenFontStudio: () -> Unit = {},
     onOpenEditDialog: () -> Unit,
     onQuickAnalyze: () -> Unit,
     onCheckMistakes: () -> Unit,
@@ -1673,6 +1711,8 @@ private fun AttachedImageStrip(
             val isImage = (mimeType?.startsWith("image/") == true) ||
                 (!isPdf && !isExcel && mimeType == null) ||
                 ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "heic")
+            val activeFont = remember(selectedFontId) { DocumentFontCatalog.findFont(selectedFontId) }
+            val activePreset = remember(selectedPresetId) { PaperStylePreset.fromId(selectedPresetId) }
 
             val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = uriString, key2 = isImage) {
                 value = if (!isImage) null else withContext(Dispatchers.IO) {
@@ -1736,14 +1776,50 @@ private fun AttachedImageStrip(
                             }
                         }
 
-                        Text(
-                            text = resolvedName,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = resolvedName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(onClick = onOpenFontStudio)
+                                    .testTag("attachment_font_preset_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoFixHigh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = if (isBn) {
+                                            val fText = if (activeFont.id == "AUTO") "অটো ফন্ট" else activeFont.wordFontName
+                                            val pText = if (activePreset == PaperStylePreset.AUTO) "" else " • ${activePreset.labelBn}"
+                                            "$fText$pText (ফন্ট বদলান)"
+                                        } else {
+                                            "${if (activeFont.id == "AUTO") "Auto Font" else activeFont.wordFontName} • Style"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
 
                         IconButton(
                             onClick = onClear,
@@ -1851,6 +1927,7 @@ private fun MorphingInputDock(
     draftText: String,
     onDraftChange: (String) -> Unit,
     isBn: Boolean,
+    assistantName: String,
     isKeyboardOpen: Boolean,
     isListening: Boolean,
     isThinking: Boolean,
@@ -2151,9 +2228,9 @@ private fun MorphingInputDock(
                                 if (draftText.isEmpty()) {
                                     Text(
                                         text = if (isBn) {
-                                            if (isExpanded) "জার্ভিসকে বিস্তারিত লিখুন…" else "জার্ভিসকে লিখুন…"
+                                            if (isExpanded) "${assistantName}-কে বিস্তারিত লিখুন…" else "${assistantName}-কে লিখুন…"
                                         } else {
-                                            if (isExpanded) "Write your message to Jarvis…" else "Message Jarvis…"
+                                            if (isExpanded) "Write your message to $assistantName…" else "Message $assistantName…"
                                         },
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

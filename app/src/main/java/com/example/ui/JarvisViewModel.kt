@@ -106,6 +106,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         imagePath: String? = null
     ) = coordinator.exportMessageAs(format, text, imagePath)
 
+    fun setDocumentFontId(fontId: String) = coordinator.setDocumentFontId(fontId)
+
+    fun setPaperPresetId(presetId: String) = coordinator.setPaperPresetId(presetId)
+
     fun saveEditedImageToGallery(imagePath: String) = coordinator.saveEditedImageToGallery(imagePath)
 
     fun shareDocumentImage(imagePath: String): Boolean = coordinator.shareDocumentImage(imagePath)
@@ -125,6 +129,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissAppCheckHelpDialog() = coordinator.dismissAppCheckHelpDialog()
 
     fun copyAppCheckDebugToken(): Boolean = coordinator.copyAppCheckDebugToken()
+
+    fun shareAppCheckDebugToken(): Boolean = coordinator.shareAppCheckDebugToken()
+
+    fun setAssistantName(name: String) = coordinator.setAssistantName(name)
+
+    fun setUserTitle(title: String) = coordinator.setUserTitle(title)
 
     fun openFirebaseAppCheckConsole() = coordinator.openFirebaseAppCheckConsole()
 
