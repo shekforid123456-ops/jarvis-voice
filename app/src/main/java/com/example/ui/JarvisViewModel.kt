@@ -138,5 +138,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openFirebaseAppCheckConsole() = coordinator.openFirebaseAppCheckConsole()
 
+    fun setUpdateFeedUrl(url: String) = coordinator.setUpdateFeedUrl(url)
+
+    fun checkForAppUpdate() = coordinator.checkForAppUpdate(manual = true)
+
+    fun openAppUpdateDownload(): Boolean = coordinator.openAppUpdateDownload()
+
+    fun copyAppUpdateDownloadLink(): Boolean = coordinator.copyAppUpdateDownloadLink()
+
+    fun dismissAppUpdateDialog() = coordinator.dismissAppUpdateDialog(rememberDismissal = true)
+
     fun openTtsVoiceInstaller() = coordinator.openTtsVoiceInstaller()
 }

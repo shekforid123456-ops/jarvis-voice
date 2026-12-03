@@ -225,4 +225,28 @@ class ExampleUnitTest {
         assertEquals(false to null, VoicePipeline.extractAfterCustomWakeWord("রহিমকে ফোন দাও", "মিনা"))
         assertEquals(true to "ব্যাটারি কত", VoicePipeline.extractAfterCustomWakeWord("ও জার্ভিস ব্যাটারি কত", ""))
     }
+
+    @Test
+    fun appUpdateChecker_normalizesEndpointsAndComparesVersions() {
+        val checker = com.example.update.AppUpdateChecker
+
+        val shortEndpoint = checker.normalizeUpdateEndpoint("farid/jarvis-voice")
+        assertEquals(com.example.update.UpdateEndpointKind.GITHUB_RELEASES_ARRAY, shortEndpoint.kind)
+        assertEquals("https://api.github.com/repos/farid/jarvis-voice/releases?per_page=6", shortEndpoint.fetchUrl)
+
+        val webEndpoint = checker.normalizeUpdateEndpoint("https://github.com/farid/jarvis-voice/releases")
+        assertEquals(com.example.update.UpdateEndpointKind.GITHUB_RELEASES_ARRAY, webEndpoint.kind)
+        assertEquals("https://api.github.com/repos/farid/jarvis-voice/releases?per_page=6", webEndpoint.fetchUrl)
+
+        val customEndpoint = checker.normalizeUpdateEndpoint("https://example.com/jarvis/update.json")
+        assertEquals(com.example.update.UpdateEndpointKind.CUSTOM_JSON, customEndpoint.kind)
+
+        assertTrue(checker.compareVersionNames("1.2.0", "1.0") > 0)
+        assertEquals(0, checker.compareVersionNames("v1.0", "1.0.0"))
+        assertTrue(checker.compareVersionNames("1.0", "2.0") < 0)
+
+        val t1 = checker.parseIso8601UtcMillis("2026-12-03T11:00:00Z")
+        val t2 = checker.parseIso8601UtcMillis("2026-12-03T12:00:00Z")
+        assertTrue(t1 > 0L && t2 - t1 == 3_600_000L)
+    }
 }

@@ -34,11 +34,15 @@ import com.example.data.preferences.JarvisPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.AssistantMemoryRepository
 import com.example.data.repository.InboxRepository
+import com.example.R
 import com.example.firebase.getFirebaseProjectId
 import com.example.firebase.getOrCreateDebugToken
 import com.example.firebase.isUsingDebugAppCheckProvider
 import com.example.ui.AssistantStatus
 import com.example.ui.JarvisUiState
+import com.example.update.AppUpdateCheckResult
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateInfo
 import com.example.voice.VoicePipeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -100,7 +104,12 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private val _appCheckDebugToken = MutableStateFlow<String?>(null)
     private val _firebaseProjectId = MutableStateFlow("")
     private val _showAppCheckHelpDialog = MutableStateFlow(false)
+    private val _appUpdateAvailable = MutableStateFlow<AppUpdateInfo?>(null)
+    private val _showAppUpdateDialog = MutableStateFlow(false)
+    private val _isCheckingAppUpdate = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
+    private val installedVersionLabel =
+        "v${AppUpdateChecker.getInstalledVersionName()} (${AppUpdateChecker.getInstalledVersionCode()})"
 
     @Volatile
     private var isUiInForeground = false
@@ -175,6 +184,12 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         snapshot.copy(projectId = projId)
     }.combine(_showAppCheckHelpDialog) { snapshot, showHelp ->
         snapshot.copy(showAppCheckHelp = showHelp)
+    }.combine(_appUpdateAvailable) { snapshot, updateInfo ->
+        snapshot.copy(appUpdateInfo = updateInfo)
+    }.combine(_showAppUpdateDialog) { snapshot, showUpdate ->
+        snapshot.copy(showAppUpdateDialog = showUpdate)
+    }.combine(_isCheckingAppUpdate) { snapshot, checkingUpdate ->
+        snapshot.copy(isCheckingAppUpdate = checkingUpdate)
     }.combine(_errorMessage) { snapshot, error ->
         snapshot.copy(error = error)
     }
@@ -237,17 +252,22 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             appCheckDebugToken = perms.appCheckToken,
             firebaseProjectId = perms.projectId,
             showAppCheckHelpDialog = perms.showAppCheckHelp,
+            appUpdateAvailable = perms.appUpdateInfo,
+            showAppUpdateDialog = perms.showAppUpdateDialog,
+            isCheckingAppUpdate = perms.isCheckingAppUpdate,
+            installedVersionLabel = installedVersionLabel,
             errorMessage = perms.error
         )
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = JarvisUiState()
+        initialValue = JarvisUiState(installedVersionLabel = installedVersionLabel)
     )
 
     init {
         refreshSystemStates()
         seedWelcomeIfFirstLaunch()
+        checkForAppUpdate(manual = false)
         scope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 val effectiveVoice = latestRequestedVoiceName ?: prefs.voiceName
@@ -2316,6 +2336,148 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         runCatching { appContext.startActivity(intent) }
     }
 
+    fun setUpdateFeedUrl(url: String) {
+        val clean = url.trim().take(320)
+        scope.launch {
+            preferencesRepository.setUpdateFeedUrl(clean)
+            preferencesRepository.setDismissedUpdateKey("")
+            val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+            if (clean.isBlank()) {
+                _appUpdateAvailable.value = null
+                _showAppUpdateDialog.value = false
+                _toastMessage.value = if (isBn) "আপডেট লিংক মুছে ফেলা হয়েছে।" else "Update link cleared."
+            } else {
+                _toastMessage.value = if (isBn) {
+                    "আপডেট লিংক সেভ হয়েছে। এখন নতুন ভার্সন চেক করা হচ্ছে…"
+                } else {
+                    "Update link saved. Checking for updates…"
+                }
+                checkForAppUpdateInternal(endpointOverride = clean, manual = true)
+            }
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (_isCheckingAppUpdate.value) return
+        scope.launch {
+            checkForAppUpdateInternal(endpointOverride = null, manual = manual)
+        }
+    }
+
+    private suspend fun checkForAppUpdateInternal(
+        endpointOverride: String?,
+        manual: Boolean
+    ) {
+        val prefs = runCatching { preferencesRepository.preferencesFlow.first() }
+            .getOrElse { uiState.value.preferences }
+        val isBn = prefs.languageCode.startsWith("bn")
+        val userTitle = prefs.effectiveUserTitle(isBn)
+        val botName = prefs.effectiveAssistantName(isBn)
+        val defaultBundledUrl = runCatching {
+            appContext.getString(R.string.default_update_feed_url).trim()
+        }.getOrDefault("")
+        val effectiveUrl = (endpointOverride ?: prefs.updateFeedUrl).trim().ifBlank { defaultBundledUrl }
+
+        if (effectiveUrl.isBlank()) {
+            if (manual) {
+                _toastMessage.value = if (isBn) {
+                    "$userTitle, প্রথমে আপনার GitHub রেপো অথবা update.json লিংক লিখে সেভ করুন।"
+                } else {
+                    "Please enter and save your GitHub repo or update.json link first."
+                }
+            }
+            return
+        }
+
+        _isCheckingAppUpdate.value = true
+        try {
+            val installedAtMs = AppUpdateChecker.getInstalledLastUpdateTimeMs(appContext)
+            when (
+                val result = AppUpdateChecker.checkForUpdate(
+                    rawEndpointUrl = effectiveUrl,
+                    installedTimestampMs = installedAtMs
+                )
+            ) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    _appUpdateAvailable.value = result.info
+                    if (manual || result.info.uniqueDismissKey != prefs.dismissedUpdateKey) {
+                        _showAppUpdateDialog.value = true
+                    }
+                }
+                is AppUpdateCheckResult.UpToDate -> {
+                    _appUpdateAvailable.value = null
+                    if (manual) {
+                        _toastMessage.value = if (isBn) {
+                            "$userTitle, $botName সর্বশেষ ভার্সনেই আছে (${result.currentVersionLabel})।"
+                        } else {
+                            "$botName is already up to date (${result.currentVersionLabel})."
+                        }
+                    }
+                }
+                is AppUpdateCheckResult.Error -> {
+                    if (manual) {
+                        _errorMessage.value = if (isBn) result.messageBn else result.messageEn
+                    }
+                }
+            }
+        } finally {
+            _isCheckingAppUpdate.value = false
+        }
+    }
+
+    fun openAppUpdateDownload(): Boolean {
+        val info = _appUpdateAvailable.value ?: return false
+        val targetUrl = info.downloadUrl.ifBlank { info.releasePageUrl }
+        if (targetUrl.isBlank()) return false
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            appContext.startActivity(intent)
+            _showAppUpdateDialog.value = false
+            _toastMessage.value = if (isBn) {
+                "ব্রাউজারে ডাউনলোড লিংক খোলা হচ্ছে — ডাউনলোড শেষে Install চাপলেই পুরান অ্যাপটি আপডেট হবে।"
+            } else {
+                "Opening download link in browser — tap Install once downloaded to update."
+            }
+            true
+        }.getOrElse {
+            _errorMessage.value = if (isBn) {
+                "ব্রাউজারে লিংক খোলা যায়নি। নিচের লিংক কপি করে ব্রাউজারে দিন।"
+            } else {
+                "Could not open browser. Copy the download link below."
+            }
+            false
+        }
+    }
+
+    fun copyAppUpdateDownloadLink(): Boolean {
+        val info = _appUpdateAvailable.value ?: return false
+        val targetUrl = info.downloadUrl.ifBlank { info.releasePageUrl }
+        if (targetUrl.isBlank()) return false
+        val prefs = uiState.value.preferences
+        val isBn = prefs.languageCode.startsWith("bn")
+        val userTitle = prefs.effectiveUserTitle(isBn)
+        actionExecutor.execute(DeviceActionType.COPY_TO_CLIPBOARD, targetUrl, isBn)
+        _toastMessage.value = if (isBn) {
+            "$userTitle, ডাউনলোড লিংক কপি হয়েছে।"
+        } else {
+            "Download link copied."
+        }
+        return true
+    }
+
+    fun dismissAppUpdateDialog(rememberDismissal: Boolean = true) {
+        val current = _appUpdateAvailable.value
+        _showAppUpdateDialog.value = false
+        if (rememberDismissal && current != null) {
+            scope.launch {
+                preferencesRepository.setDismissedUpdateKey(current.uniqueDismissKey)
+            }
+        }
+    }
+
     fun openTtsVoiceInstaller() {
         val intent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2362,6 +2524,9 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val appCheckToken: String? = null,
         val projectId: String = "",
         val showAppCheckHelp: Boolean = false,
+        val appUpdateInfo: AppUpdateInfo? = null,
+        val showAppUpdateDialog: Boolean = false,
+        val isCheckingAppUpdate: Boolean = false,
         val error: String? = null
     )
 

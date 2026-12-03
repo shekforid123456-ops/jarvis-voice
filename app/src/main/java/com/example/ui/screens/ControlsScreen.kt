@@ -24,12 +24,15 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -53,8 +56,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.local.EventType
 import com.example.ui.JarvisUiState
 import com.example.voice.VoicePipeline
@@ -83,6 +88,8 @@ fun ControlsScreen(
     onOpenFirebaseAppCheck: () -> Unit,
     onAssistantNameSave: (String) -> Unit = {},
     onUserTitleSave: (String) -> Unit = {},
+    onUpdateFeedUrlSave: (String) -> Unit = {},
+    onCheckAppUpdate: () -> Unit = {},
     onClearChatHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -92,11 +99,15 @@ fun ControlsScreen(
 
     var assistantNameDraft by remember { mutableStateOf(uiState.preferences.assistantName) }
     var userTitleDraft by remember { mutableStateOf(uiState.preferences.userTitle) }
+    var updateFeedUrlDraft by remember { mutableStateOf(uiState.preferences.updateFeedUrl) }
     LaunchedEffect(uiState.preferences.assistantName) {
         assistantNameDraft = uiState.preferences.assistantName
     }
     LaunchedEffect(uiState.preferences.userTitle) {
         userTitleDraft = uiState.preferences.userTitle
+    }
+    LaunchedEffect(uiState.preferences.updateFeedUrl) {
+        updateFeedUrlDraft = uiState.preferences.updateFeedUrl
     }
 
     Column(
@@ -751,6 +762,116 @@ fun ControlsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(if (isBn) "আপনার নিজের ফোনে Firebase খুলুন" else "Open Firebase Console")
                     }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isBn) "অ্যাপ আপডেট ও লিংক (Auto Update)" else "App Update & Download Link",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (uiState.installedVersionLabel.isNotBlank()) {
+                    Text(
+                        text = if (isBn) {
+                            "বর্তমান ভার্সন: ${uiState.installedVersionLabel}"
+                        } else {
+                            "Current Version: ${uiState.installedVersionLabel}"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                val defaultFeedUrl = stringResource(R.string.default_update_feed_url)
+                Text(
+                    text = if (isBn) {
+                        if (defaultFeedUrl.isNotBlank() && uiState.preferences.updateFeedUrl.isBlank()) {
+                            "ডিফল্ট আপডেট লিংক আগে থেকেই সেট করা আছে ($defaultFeedUrl)। প্রতিবার নতুন আপডেট ছাড়লে পুরান ফোনে স্বয়ংক্রিয়ভাবে পপ-আপ ও ডাউনলোড লিংক আসবে।"
+                        } else {
+                            "এখানে আপনার GitHub রেপো লিংক অথবা update.json লিংক সেভ করলে, প্রতিবার নতুন আপডেট ছাড়লে পুরান ফোনে স্বয়ংক্রিয়ভাবে পপ-আপ ও ডাউনলোড লিংক আসবে।"
+                        }
+                    } else {
+                        if (defaultFeedUrl.isNotBlank() && uiState.preferences.updateFeedUrl.isBlank()) {
+                            "Built-in update source active ($defaultFeedUrl). Older phones automatically show an update popup with the download link when a new build is released."
+                        } else {
+                            "Save your GitHub repository URL or an update.json feed. Older phones will automatically show an update popup with the direct download link."
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = updateFeedUrlDraft,
+                        onValueChange = { updateFeedUrlDraft = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                defaultFeedUrl.ifBlank {
+                                    if (isBn) "https://github.com/owner/repo" else "GitHub repo or update.json URL"
+                                }
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("input_update_feed_url")
+                    )
+                    Button(
+                        onClick = { onUpdateFeedUrlSave(updateFeedUrlDraft) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("save_update_feed_url_button")
+                    ) {
+                        Text(if (isBn) "সেভ" else "Save")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onCheckAppUpdate,
+                    enabled = !uiState.isCheckingAppUpdate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("check_app_update_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            uiState.isCheckingAppUpdate && isBn -> "আপডেট চেক করা হচ্ছে..."
+                            uiState.isCheckingAppUpdate -> "Checking for updates..."
+                            isBn -> "এখনই আপডেট চেক করুন"
+                            else -> "Check for Update Now"
+                        }
+                    )
                 }
             }
         }

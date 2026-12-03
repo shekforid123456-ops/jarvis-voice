@@ -6,6 +6,7 @@ import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.InboxEventEntity
 import com.example.data.preferences.JarvisPreferences
+import com.example.update.AppUpdateInfo
 
 enum class AssistantStatus {
     IDLE,
@@ -48,5 +49,9 @@ data class JarvisUiState(
     val appCheckDebugToken: String? = null,
     val firebaseProjectId: String = "",
     val showAppCheckHelpDialog: Boolean = false,
+    val appUpdateAvailable: AppUpdateInfo? = null,
+    val showAppUpdateDialog: Boolean = false,
+    val isCheckingAppUpdate: Boolean = false,
+    val installedVersionLabel: String = "",
     val errorMessage: String? = null
 )

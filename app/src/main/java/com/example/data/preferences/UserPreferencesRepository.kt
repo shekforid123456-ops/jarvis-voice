@@ -24,7 +24,9 @@ data class JarvisPreferences(
     val voiceName: String = "Charon",
     val speechSpeed: Float = 1.0f,
     val assistantName: String = "",
-    val userTitle: String = ""
+    val userTitle: String = "",
+    val updateFeedUrl: String = "",
+    val dismissedUpdateKey: String = ""
 ) {
     fun effectiveAssistantName(isBn: Boolean = languageCode.startsWith("bn")): String {
         val clean = assistantName.trim()
@@ -63,6 +65,8 @@ class UserPreferencesRepository(private val context: Context) {
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
         val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         val USER_TITLE = stringPreferencesKey("user_title")
+        val UPDATE_FEED_URL = stringPreferencesKey("update_feed_url")
+        val DISMISSED_UPDATE_KEY = stringPreferencesKey("dismissed_update_key")
     }
 
     val preferencesFlow: Flow<JarvisPreferences> = context.dataStore.data.map { prefs ->
@@ -77,7 +81,9 @@ class UserPreferencesRepository(private val context: Context) {
             voiceName = prefs[Keys.VOICE_NAME] ?: "Charon",
             speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.8f, 1.3f),
             assistantName = prefs[Keys.ASSISTANT_NAME].orEmpty().trim(),
-            userTitle = prefs[Keys.USER_TITLE].orEmpty().trim()
+            userTitle = prefs[Keys.USER_TITLE].orEmpty().trim(),
+            updateFeedUrl = prefs[Keys.UPDATE_FEED_URL].orEmpty().trim(),
+            dismissedUpdateKey = prefs[Keys.DISMISSED_UPDATE_KEY].orEmpty().trim()
         )
     }
 
@@ -144,6 +150,18 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setUserTitle(title: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.USER_TITLE] = title.trim().take(40)
+        }
+    }
+
+    suspend fun setUpdateFeedUrl(url: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.UPDATE_FEED_URL] = url.trim().take(320)
+        }
+    }
+
+    suspend fun setDismissedUpdateKey(key: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DISMISSED_UPDATE_KEY] = key.trim().take(120)
         }
     }
 }

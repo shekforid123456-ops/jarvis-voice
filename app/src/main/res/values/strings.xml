@@ -24,4 +24,5 @@
     <string name="mic_permission_rationale">Microphone permission is needed to talk to Jarvis hands-free.</string>
     <string name="grant_permission">Grant Permission</string>
     <string name="stop_speaking">Stop Voice</string>
+    <string name="default_update_feed_url" translatable="false">https://github.com/shekforid123456-ops/jarvis-voice</string>
 </resources>

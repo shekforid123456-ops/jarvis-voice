@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -118,6 +120,7 @@ import com.example.ui.screens.MemoryLearningScreen
 import com.example.ui.screens.QuickControlsSheetDialog
 import com.example.ui.theme.NotoSansBengaliFamily
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.update.AppUpdateInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -556,6 +559,8 @@ fun JarvisApp(
                         onOpenFirebaseAppCheck = { viewModel.openFirebaseAppCheckConsole() },
                         onAssistantNameSave = { viewModel.setAssistantName(it) },
                         onUserTitleSave = { viewModel.setUserTitle(it) },
+                        onUpdateFeedUrlSave = { viewModel.setUpdateFeedUrl(it) },
+                        onCheckAppUpdate = { viewModel.checkForAppUpdate() },
                         onClearChatHistory = { viewModel.clearChatHistory() },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -654,6 +659,156 @@ fun JarvisApp(
             onDismiss = { viewModel.dismissLastExportedFile() }
         )
     }
+
+    val pendingUpdate = uiState.appUpdateAvailable
+    if (uiState.showAppUpdateDialog && pendingUpdate != null) {
+        AppUpdateDialog(
+            isBn = isBn,
+            userTitle = userTitle,
+            assistantName = botName,
+            installedVersionLabel = uiState.installedVersionLabel,
+            updateInfo = pendingUpdate,
+            onDownloadUpdate = { viewModel.openAppUpdateDownload() },
+            onCopyLink = { viewModel.copyAppUpdateDownloadLink() },
+            onDismiss = { viewModel.dismissAppUpdateDialog() }
+        )
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    isBn: Boolean,
+    userTitle: String,
+    assistantName: String,
+    installedVersionLabel: String,
+    updateInfo: AppUpdateInfo,
+    onDownloadUpdate: () -> Unit,
+    onCopyLink: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (isBn) "নতুন আপডেট এসেছে!" else "New Update Available"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isBn) {
+                        "$userTitle, $assistantName-এর নতুন ভার্সন প্রকাশিত হয়েছে। এখান থেকেই ডাউনলোড লিংকে চাপ দিয়ে ইনস্টল করলে আপনার পুরানো সব স্মৃতি ও সেটিংস ঠিক থাকবে:"
+                    } else {
+                        "$userTitle, a new version of $assistantName is ready. Tap download below to install over your current app without losing memories or settings:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (installedVersionLabel.isNotBlank()) {
+                            Text(
+                                text = if (isBn) "পুরান ভার্সন: $installedVersionLabel" else "Installed: $installedVersionLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        val sizeText = updateInfo.fileSizeMb?.let { " • $it" }.orEmpty()
+                        Text(
+                            text = if (isBn) {
+                                "নতুন ভার্সন: ${updateInfo.versionName}$sizeText"
+                            } else {
+                                "Latest: ${updateInfo.versionName}$sizeText"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (updateInfo.notes.isNotBlank()) {
+                    Text(
+                        text = updateInfo.notes.take(360),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isBn) {
+                                "ডাউনলোড লিংক (${updateInfo.sourceLabel}):"
+                            } else {
+                                "Download Link (${updateInfo.sourceLabel}):"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = updateInfo.downloadUrl,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onDownloadUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("dialog_download_update_button")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "ডাউনলোড ও আপডেট করুন" else "Download & Update")
+                    }
+                    OutlinedButton(
+                        onClick = onCopyLink,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("dialog_copy_update_link_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isBn) "ডাউনলোড লিংক কপি" else "Copy Download Link")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dialog_dismiss_update_button")
+            ) {
+                Text(if (isBn) "পরে করব" else "Later")
+            }
+        }
+    )
 }
 
 @Composable
