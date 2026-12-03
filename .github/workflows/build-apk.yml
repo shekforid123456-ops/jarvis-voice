@@ -57,11 +57,15 @@ jobs:
             fi
           fi
           if [ ! -f app/google-services.json ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            FOUND_GS=$(find . -maxdepth 3 -name "google-services.json" -not -path "./app/build/*" | head -n 1 || true)
+            if [ -n "$FOUND_GS" ] && [ -f "$FOUND_GS" ]; then
+              cp "$FOUND_GS" app/google-services.json
+              echo "Copied $FOUND_GS to app/google-services.json."
+            elif [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
               echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GitHub Secret."
             else
-              echo "::error::app/google-services.json is missing! Firebase AI will fail with 'Default FirebaseApp is not initialized'. Either commit app/google-services.json or set the GOOGLE_SERVICES_JSON_B64 repository secret."
+              echo "::error::app/google-services.json is missing! Open app folder on GitHub -> Add file -> Create new file -> name it google-services.json and paste the contents from AI Studio's app/google-services.json."
               exit 1
             fi
           fi
