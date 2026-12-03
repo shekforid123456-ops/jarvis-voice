@@ -37,7 +37,9 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare signing keystore and env
+      - name: Prepare signing keystore, Firebase config, and env
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -54,12 +56,26 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+              echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+              echo "Restored app/google-services.json from GitHub Secret."
+            else
+              echo "::error::app/google-services.json is missing! Firebase AI will fail with 'Default FirebaseApp is not initialized'. Either commit app/google-services.json or set the GOOGLE_SERVICES_JSON_B64 repository secret."
+              exit 1
+            fi
+          fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
 
       - name: Build Android APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          BUILD_CODE=$((100 + ${{ github.run_number }}))
+          BUILD_NAME="1.0.${BUILD_CODE}"
+          echo "BUILD_CODE=$BUILD_CODE" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=$BUILD_NAME" >> "$GITHUB_ENV"
+          gradle :app:assembleDebug --no-daemon -PciVersionCode="$BUILD_CODE" -PciVersionName="$BUILD_NAME"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -73,11 +89,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_NOTES="versionCode: ${BUILD_CODE} | versionName: ${BUILD_NAME}
+          Download and install app-debug.apk on your Android phone to update Jarvis Voice while keeping your memories and settings."
           if gh release view latest-apk >/dev/null 2>&1; then
             gh release upload latest-apk "$APK_PATH" --clobber
+            gh release edit latest-apk --title "Jarvis Voice v${BUILD_NAME}" --notes "$RELEASE_NOTES"
           else
             gh release create latest-apk "$APK_PATH" \
-              --title "Jarvis Voice APK" \
-              --notes "Download and install app-debug.apk on your Android phone. (If upgrading from an older CI release APK, uninstall once first; future updates will keep your memories and settings.)" \
+              --title "Jarvis Voice v${BUILD_NAME}" \
+              --notes "$RELEASE_NOTES" \
               --prerelease
           fi

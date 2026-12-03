@@ -146,6 +146,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun copyAppUpdateDownloadLink(): Boolean = coordinator.copyAppUpdateDownloadLink()
 
+    fun showAppUpdateDialogNow() = coordinator.showAppUpdateDialogNow()
+
     fun dismissAppUpdateDialog() = coordinator.dismissAppUpdateDialog(rememberDismissal = true)
 
     fun openTtsVoiceInstaller() = coordinator.openTtsVoiceInstaller()

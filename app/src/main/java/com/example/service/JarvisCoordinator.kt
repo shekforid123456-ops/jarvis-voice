@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Log
@@ -120,6 +121,10 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
     private var consecutiveSilentTurns = 0
     @Volatile
     private var isManualSingleMicTap = false
+    @Volatile
+    private var lastUpdateCheckElapsedMs = 0L
+    @Volatile
+    private var dismissedUpdateInSessionKey = ""
 
     private val voiceStatusFlow = combine(
         voicePipeline.isListening,
@@ -334,6 +339,16 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val prefs = uiState.value.preferences
         if (inForeground) {
             refreshSystemStates()
+            val existingUpdate = _appUpdateAvailable.value
+            if (existingUpdate != null && existingUpdate.uniqueDismissKey != dismissedUpdateInSessionKey) {
+                _showAppUpdateDialog.value = true
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            val shouldRecheck = existingUpdate == null &&
+                (lastUpdateCheckElapsedMs == 0L || (nowMs - lastUpdateCheckElapsedMs) >= 3 * 60_000L)
+            if (shouldRecheck) {
+                checkForAppUpdate(manual = false)
+            }
         } else {
             if (!(prefs.wakeWordEnabled && prefs.alwaysOnBackground && _isAlwaysOnServiceActive.value)) {
                 voicePipeline.pauseWakeWordListening()
@@ -1815,20 +1830,32 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             .mapNotNull { it.message }
             .joinToString(" ")
             .lowercase(java.util.Locale.US)
+        val isMissingFirebaseConfig = combinedMessage.contains("firebaseapp is not initialized") ||
+            combinedMessage.contains("initializeapp(context) first")
         val isAppCheckError = combinedMessage.contains("app check") ||
             combinedMessage.contains("appcheck") ||
             combinedMessage.contains("attestation")
-        if (isAppCheckError) {
-            refreshAppCheckDiagnostics()
-            _showAppCheckHelpDialog.value = true
-            val isBn = uiState.value.preferences.languageCode.startsWith("bn")
-            _errorMessage.value = if (isBn) {
-                "Firebase App Check টোকেন যাচাই হয়নি। নিচের নির্দেশনা থেকে ডিবাগ টোকেনটি যোগ করুন।"
-            } else {
-                "Firebase App Check token is invalid. Add your device debug token in Firebase Console."
+        val isBn = uiState.value.preferences.languageCode.startsWith("bn")
+        when {
+            isMissingFirebaseConfig -> {
+                _errorMessage.value = if (isBn) {
+                    "এই APK বিল্ডে Firebase কনফিগ (google-services.json) যুক্ত হয়নি। GitHub-এ app/google-services.json বা GOOGLE_SERVICES_JSON_B64 সিক্রেট যোগ করে নতুন আপডেট নিন।"
+                } else {
+                    "Firebase config (google-services.json) was missing from this APK build. Add app/google-services.json or GOOGLE_SERVICES_JSON_B64 secret and rebuild."
+                }
             }
-        } else {
-            _errorMessage.value = e.localizedMessage ?: "Failed to process request."
+            isAppCheckError -> {
+                refreshAppCheckDiagnostics()
+                _showAppCheckHelpDialog.value = true
+                _errorMessage.value = if (isBn) {
+                    "Firebase App Check টোকেন যাচাই হয়নি। নিচের নির্দেশনা থেকে ডিবাগ টোকেনটি যোগ করুন।"
+                } else {
+                    "Firebase App Check token is invalid. Add your device debug token in Firebase Console."
+                }
+            }
+            else -> {
+                _errorMessage.value = e.localizedMessage ?: "Failed to process request."
+            }
         }
         releaseInteractionWakeLock()
         val prefs = uiState.value.preferences
@@ -2399,12 +2426,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 )
             ) {
                 is AppUpdateCheckResult.UpdateAvailable -> {
+                    lastUpdateCheckElapsedMs = SystemClock.elapsedRealtime()
                     _appUpdateAvailable.value = result.info
-                    if (manual || result.info.uniqueDismissKey != prefs.dismissedUpdateKey) {
+                    if (manual || result.info.uniqueDismissKey != dismissedUpdateInSessionKey) {
                         _showAppUpdateDialog.value = true
                     }
                 }
                 is AppUpdateCheckResult.UpToDate -> {
+                    lastUpdateCheckElapsedMs = SystemClock.elapsedRealtime()
                     _appUpdateAvailable.value = null
                     if (manual) {
                         _toastMessage.value = if (isBn) {
@@ -2422,6 +2451,14 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
             }
         } finally {
             _isCheckingAppUpdate.value = false
+        }
+    }
+
+    fun showAppUpdateDialogNow() {
+        if (_appUpdateAvailable.value != null) {
+            _showAppUpdateDialog.value = true
+        } else {
+            checkForAppUpdate(manual = true)
         }
     }
 
@@ -2472,9 +2509,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
         val current = _appUpdateAvailable.value
         _showAppUpdateDialog.value = false
         if (rememberDismissal && current != null) {
-            scope.launch {
-                preferencesRepository.setDismissedUpdateKey(current.uniqueDismissKey)
-            }
+            dismissedUpdateInSessionKey = current.uniqueDismissKey
         }
     }
 

@@ -16,8 +16,10 @@ android {
     applicationId = "com.example.jarvisassistant"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = (project.findProperty("ciVersionCode") as? String)?.toIntOrNull()
+    val ciVersionName = (project.findProperty("ciVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    versionCode = ciVersionCode ?: 2
+    versionName = ciVersionName ?: "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -45,7 +45,8 @@ enum class UpdateEndpointKind {
 data class NormalizedUpdateEndpoint(
     val fetchUrl: String,
     val kind: UpdateEndpointKind,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val githubOwnerRepo: String? = null
 )
 
 sealed class AppUpdateCheckResult {
@@ -87,7 +88,8 @@ object AppUpdateChecker {
             return NormalizedUpdateEndpoint(
                 fetchUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=6",
                 kind = UpdateEndpointKind.GITHUB_RELEASES_ARRAY,
-                sourceLabel = "GitHub ($owner/$repo)"
+                sourceLabel = "GitHub ($owner/$repo)",
+                githubOwnerRepo = "$owner/$repo"
             )
         }
 
@@ -111,10 +113,13 @@ object AppUpdateChecker {
         if (withScheme.startsWith("https://api.github.com/repos/", ignoreCase = true)) {
             val isArray = !withScheme.contains("/releases/latest", true) &&
                 !withScheme.contains("/releases/tags/", true)
+            val apiMatch = Regex("^https://api\\.github\\.com/repos/([^/]+/[^/]+)/.*$", RegexOption.IGNORE_CASE)
+                .matchEntire(withScheme)
             return NormalizedUpdateEndpoint(
                 fetchUrl = withScheme,
                 kind = if (isArray) UpdateEndpointKind.GITHUB_RELEASES_ARRAY else UpdateEndpointKind.GITHUB_SINGLE_RELEASE,
-                sourceLabel = "GitHub Releases"
+                sourceLabel = "GitHub Releases",
+                githubOwnerRepo = apiMatch?.groupValues?.getOrNull(1)
             )
         }
 
@@ -129,7 +134,8 @@ object AppUpdateChecker {
             return NormalizedUpdateEndpoint(
                 fetchUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=6",
                 kind = UpdateEndpointKind.GITHUB_RELEASES_ARRAY,
-                sourceLabel = "GitHub ($owner/$repo)"
+                sourceLabel = "GitHub ($owner/$repo)",
+                githubOwnerRepo = "$owner/$repo"
             )
         }
 
@@ -162,6 +168,21 @@ object AppUpdateChecker {
         val bodyResult = runCatching { fetchUrlText(endpoint.fetchUrl) }
         val responseBody = bodyResult.getOrNull()
         if (responseBody.isNullOrBlank()) {
+            val ownerRepo = endpoint.githubOwnerRepo
+            if (!ownerRepo.isNullOrBlank()) {
+                val webFallback = runCatching {
+                    checkGithubWebReleaseFallback(
+                        ownerRepo = ownerRepo,
+                        installedVersionCode = installedVersionCode,
+                        installedVersionName = installedVersionName,
+                        installedTimestampMs = installedTimestampMs,
+                        sourceLabel = endpoint.sourceLabel
+                    )
+                }.getOrNull()
+                if (webFallback != null) {
+                    return@withContext webFallback
+                }
+            }
             val err = bodyResult.exceptionOrNull()
             Log.w(TAG, "Update check request failed: ${err?.message}")
             return@withContext AppUpdateCheckResult.Error(
@@ -206,14 +227,68 @@ object AppUpdateChecker {
         }
     }
 
-    private fun fetchUrlText(urlStr: String): String {
+    private fun checkGithubWebReleaseFallback(
+        ownerRepo: String,
+        installedVersionCode: Int,
+        installedVersionName: String,
+        installedTimestampMs: Long,
+        sourceLabel: String
+    ): AppUpdateCheckResult? {
+        val tagUrl = "https://github.com/$ownerRepo/releases/tag/latest-apk"
+        val assetsUrl = "https://github.com/$ownerRepo/releases/expanded_assets/latest-apk"
+        val tagHtml = runCatching { fetchUrlText(tagUrl, acceptHeader = "text/html") }.getOrNull().orEmpty()
+        val assetsHtml = runCatching { fetchUrlText(assetsUrl, acceptHeader = "text/html") }.getOrNull().orEmpty()
+        if (tagHtml.isBlank() && assetsHtml.isBlank()) return null
+
+        val combined = "$tagHtml\n$assetsHtml"
+        val apkHrefMatch = Regex("""href="(/$ownerRepo/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+            .find(combined)
+        val downloadUrl = apkHrefMatch?.groupValues?.getOrNull(1)?.let { "https://github.com$it" }
+            ?: "https://github.com/$ownerRepo/releases/download/latest-apk/app-debug.apk"
+
+        val remoteCode = extractVersionCodeFromText(combined)
+        val remoteVersionName = extractVersionNameFromText(combined)
+        val datetimeMatch = Regex("""datetime="([^"]+)"""").find(combined)
+        val remoteUpdatedMs = datetimeMatch?.groupValues?.getOrNull(1)?.let { parseIso8601UtcMillis(it) } ?: 0L
+
+        val isNewerByCode = remoteCode > installedVersionCode
+        val isNewerBySemver = remoteVersionName.isNotBlank() &&
+            compareVersionNames(remoteVersionName, installedVersionName) > 0
+        val isNewerByTimestamp = installedTimestampMs > 0L &&
+            remoteUpdatedMs > (installedTimestampMs + CI_TIMESTAMP_BUFFER_MS)
+
+        if (!isNewerByCode && !isNewerBySemver && !isNewerByTimestamp) {
+            return AppUpdateCheckResult.UpToDate("v$installedVersionName ($installedVersionCode)")
+        }
+
+        val displayVersion = remoteVersionName.ifBlank {
+            if (remoteCode > 0) "v$remoteCode" else "Latest Release"
+        }
+        return AppUpdateCheckResult.UpdateAvailable(
+            AppUpdateInfo(
+                versionCode = maxOf(remoteCode, installedVersionCode),
+                versionName = displayVersion,
+                downloadUrl = downloadUrl,
+                releasePageUrl = tagUrl,
+                notes = "",
+                fileSizeMb = null,
+                sourceLabel = sourceLabel,
+                publishedAtMs = remoteUpdatedMs
+            )
+        )
+    }
+
+    private fun fetchUrlText(
+        urlStr: String,
+        acceptHeader: String = "application/vnd.github+json, application/json"
+    ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8_500
             readTimeout = 8_500
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "JarvisVoice-Android/${BuildConfig.VERSION_NAME}")
-            setRequestProperty("Accept", "application/vnd.github+json, application/json")
+            setRequestProperty("Accept", acceptHeader)
         }
         return try {
             val code = conn.responseCode
@@ -326,10 +401,18 @@ object AppUpdateChecker {
             parseIso8601UtcMillis(publishedAtIso)
         )
 
-        val extractedVersionCode = extractVersionCodeFromText("$tagName\n$releaseName\n$notes")
+        val combinedMetaText = "$tagName\n$releaseName\n$notes"
+        val extractedVersionCode = extractVersionCodeFromText(combinedMetaText)
+        val extractedVersionName = extractVersionNameFromText(combinedMetaText)
         val cleanTagVersion = tagName.removePrefix("v").removePrefix("V").trim()
         val hasNumericTag = cleanTagVersion.any { it.isDigit() }
+        val candidateSemver = when {
+            extractedVersionName.isNotBlank() -> extractedVersionName
+            hasNumericTag -> cleanTagVersion
+            else -> ""
+        }
         val displayVersion = when {
+            extractedVersionName.isNotBlank() -> "v$extractedVersionName"
             hasNumericTag -> tagName
             remoteUpdatedMs > 0L -> {
                 val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
@@ -340,7 +423,8 @@ object AppUpdateChecker {
         }
 
         val isNewerByCode = extractedVersionCode > installedVersionCode
-        val isNewerBySemver = hasNumericTag && compareVersionNames(cleanTagVersion, installedVersionName) > 0
+        val isNewerBySemver = candidateSemver.isNotBlank() &&
+            compareVersionNames(candidateSemver, installedVersionName) > 0
         val isNewerByTimestamp = installedTimestampMs > 0L &&
             remoteUpdatedMs > (installedTimestampMs + CI_TIMESTAMP_BUFFER_MS)
 
@@ -499,5 +583,15 @@ object AppUpdateChecker {
             m.groupValues[1].toIntOrNull()?.let { return it }
         }
         return 0
+    }
+
+    private fun extractVersionNameFromText(text: String): String {
+        Regex("""versionName\s*[:=]\s*v?([0-9]+(?:\.[0-9]+)+)""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return m.groupValues[1]
+        }
+        Regex("""Jarvis Voice v([0-9]+(?:\.[0-9]+)+)""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return m.groupValues[1]
+        }
+        return ""
     }
 }

@@ -476,6 +476,8 @@ fun JarvisApp(
                         selectedPresetId = uiState.selectedPaperPresetId,
                         onSelectFontId = { viewModel.setDocumentFontId(it) },
                         onSelectPresetId = { viewModel.setPaperPresetId(it) },
+                        onDownloadAppUpdate = { viewModel.openAppUpdateDownload() },
+                        onOpenAppUpdateDialog = { viewModel.showAppUpdateDialogNow() },
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -697,16 +699,16 @@ private fun AppUpdateDialog(
         },
         title = {
             Text(
-                text = if (isBn) "নতুন আপডেট এসেছে!" else "New Update Available"
+                text = if (isBn) "আপনার অ্যাপটি আপডেট করতে হবে!" else "App Update Required"
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = if (isBn) {
-                        "$userTitle, $assistantName-এর নতুন ভার্সন প্রকাশিত হয়েছে। এখান থেকেই ডাউনলোড লিংকে চাপ দিয়ে ইনস্টল করলে আপনার পুরানো সব স্মৃতি ও সেটিংস ঠিক থাকবে:"
+                        "$userTitle, $assistantName-এর নতুন ভার্সন প্রকাশিত হয়েছে। নিচের লিংকে বা বাটনে চাপ দিয়ে ডাউনলোড ও ইনস্টল করলে আপনার পুরানো সব স্মৃতি ও সেটিংস ঠিক থাকবে:"
                     } else {
-                        "$userTitle, a new version of $assistantName is ready. Tap download below to install over your current app without losing memories or settings:"
+                        "$userTitle, a new version of $assistantName is ready. Tap the link or button below to download and install over your current app without losing memories or settings:"
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )

@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Tune
@@ -181,6 +182,8 @@ fun JarvisConsoleScreen(
     selectedPresetId: String = "AUTO",
     onSelectFontId: (String) -> Unit = {},
     onSelectPresetId: (String) -> Unit = {},
+    onDownloadAppUpdate: () -> Unit = {},
+    onOpenAppUpdateDialog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isBn = uiState.preferences.languageCode.startsWith("bn")
@@ -305,6 +308,15 @@ fun JarvisConsoleScreen(
                             if (isBn) "$botName কাজ করছে…" else "$botName is processing…"
                         }
                     )
+                    uiState.appUpdateAvailable?.let { update ->
+                        AppUpdateAvailableBanner(
+                            isBn = isBn,
+                            versionLabel = update.versionName,
+                            downloadUrl = update.downloadUrl,
+                            onDownloadClick = onDownloadAppUpdate,
+                            onCardClick = onOpenAppUpdateDialog
+                        )
+                    }
                     if (uiState.preferences.wakeWordEnabled && !uiState.hasMicPermission) {
                         MicPermissionPromptBanner(isBn = isBn, onGrantClick = onRequestMicPermission)
                     }
@@ -416,6 +428,16 @@ fun JarvisConsoleScreen(
                         if (isBn) "$botName কাজ করছে…" else "$botName is processing…"
                     }
                 )
+
+                uiState.appUpdateAvailable?.let { update ->
+                    AppUpdateAvailableBanner(
+                        isBn = isBn,
+                        versionLabel = update.versionName,
+                        downloadUrl = update.downloadUrl,
+                        onDownloadClick = onDownloadAppUpdate,
+                        onCardClick = onOpenAppUpdateDialog
+                    )
+                }
 
                 if (uiState.preferences.wakeWordEnabled && !uiState.hasMicPermission) {
                     MicPermissionPromptBanner(isBn = isBn, onGrantClick = onRequestMicPermission)
@@ -2427,6 +2449,78 @@ private fun BottomSystemTile(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateAvailableBanner(
+    isBn: Boolean,
+    versionLabel: String,
+    downloadUrl: String,
+    onDownloadClick: () -> Unit,
+    onCardClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onCardClick)
+            .testTag("home_app_update_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isBn) {
+                        "আপনার অ্যাপটি আপডেট করতে হবে ($versionLabel)"
+                    } else {
+                        "App update required ($versionLabel)"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isBn) {
+                        "এই লিংকে চাপ দিয়ে ডাউনলোড করুন: $downloadUrl"
+                    } else {
+                        "Tap to download update: $downloadUrl"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = onDownloadClick,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("banner_download_update_button")
+            ) {
+                Text(
+                    text = if (isBn) "আপডেট" else "Update",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
         }
     }
 }
