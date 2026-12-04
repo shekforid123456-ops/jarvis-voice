@@ -188,11 +188,17 @@ class ExampleUnitTest {
         assertFalse(VoicePipeline.matchesVoiceGenderCode("bn-bd-x-bnm#male_1-local", null, wantFemale = true))
         assertTrue(VoicePipeline.matchesVoiceGenderCode("bn-bd-x-bnm#male_1-local", null, wantFemale = false))
 
-        val listenCue = VoicePipeline.synthesizeTwoToneCuePcm(659.25, 987.77)
-        val speakCue = VoicePipeline.synthesizeTwoToneCuePcm(622.25, 440.0)
-        assertTrue(listenCue.isNotEmpty())
-        assertTrue(speakCue.isNotEmpty())
-        assertFalse(listenCue.contentEquals(speakCue))
+        val listenStartCue = VoicePipeline.synthesizeTwoToneCuePcm(659.25, 987.77, noteSeconds = 0.055, amplitude = 0.28)
+        val listenEndCue = VoicePipeline.synthesizeTwoToneCuePcm(830.61, 622.25, noteSeconds = 0.042, amplitude = 0.26)
+        val speakStartCue = VoicePipeline.synthesizeTwoToneCuePcm(392.0, 523.25, noteSeconds = 0.055, amplitude = 0.26)
+        val speakEndCue = VoicePipeline.synthesizeTwoToneCuePcm(523.25, 349.23, noteSeconds = 0.060, amplitude = 0.24)
+        val allCues = listOf(listenStartCue, listenEndCue, speakStartCue, speakEndCue)
+        allCues.forEach { assertTrue(it.isNotEmpty()) }
+        for (i in allCues.indices) {
+            for (j in i + 1 until allCues.size) {
+                assertFalse("Cue $i and Cue $j must sound distinct", allCues[i].contentEquals(allCues[j]))
+            }
+        }
 
         val longArticle = (1..25).joinToString(" ") { "অনুচ্ছেদ $it: এটি একটি দীর্ঘ বিস্তারিত প্রতিবেদন।" }
         val neuralChunks = VoicePipeline.splitSpeechChunks(longArticle, maxChunkChars = 1050)
@@ -224,6 +230,10 @@ class ExampleUnitTest {
         assertEquals(true to "what time is it", VoicePipeline.extractAfterCustomWakeWord("Hey Friday what time is it", "Friday"))
         assertEquals(false to null, VoicePipeline.extractAfterCustomWakeWord("রহিমকে ফোন দাও", "মিনা"))
         assertEquals(true to "ব্যাটারি কত", VoicePipeline.extractAfterCustomWakeWord("ও জার্ভিস ব্যাটারি কত", ""))
+        assertEquals(true to null, VoicePipeline.extractAfterCustomWakeWord("যার বেস", ""))
+        assertEquals(true to "সময় কত", VoicePipeline.extractAfterCustomWakeWord("যার বেস সময় কত", ""))
+        assertEquals(true to "কী খবর", VoicePipeline.extractAfterCustomWakeWord("জার বেস কী খবর", ""))
+        assertEquals(true to "হ্যালো", VoicePipeline.extractAfterCustomWakeWord("যার বেছ হ্যালো", ""))
     }
 
     @Test

@@ -57,7 +57,7 @@ jobs:
             fi
           fi
           if [ ! -f app/google-services.json ]; then
-            FOUND_GS=$(find . -maxdepth 3 -name "google-services.json" -not -path "./app/build/*" | head -n 1 || true)
+            FOUND_GS=$(find . -maxdepth 3 \( -name "google-services.json" -o -name "google-services*.json" \) -not -path "./app/build/*" | sort | head -n 1 || true)
             if [ -n "$FOUND_GS" ] && [ -f "$FOUND_GS" ]; then
               cp "$FOUND_GS" app/google-services.json
               echo "Copied $FOUND_GS to app/google-services.json."

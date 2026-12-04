@@ -14,6 +14,7 @@ import com.example.data.local.AssistantMemoryEntity
 import com.example.data.local.InboxEventEntity
 import com.example.data.local.MemoryCategory
 import com.example.service.NotificationReplyStore
+import com.example.voice.VoicePipeline
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -140,7 +141,7 @@ class JarvisAiService(private val context: Context) {
                 description = "Optional pipe-separated '|' list of 2 ultra-short follow-up prompts in the user's language (max 4 words each, e.g. 'হোয়াটসঅ্যাপে পাঠাও|Word ফাইল বানাও'), or empty string."
             ),
             "needsResearch" to Schema.boolean(
-                description = "True when intentType is CHAT_ANSWER and the user asks any factual, scientific, historical, medical, legal/official procedure, current news, exchange rate, weather, sports, price, date, coding, or general knowledge question that must be carefully researched & verified via Google Search before answering. False for simple greetings, inbox reading, device actions, personal memory updates, or attached image tasks."
+                description = "True ONLY when intentType is CHAT_ANSWER AND the answer genuinely requires real-time/live internet facts (today's news, weather, live exchange/gold/market rates, live sports scores, recent 2025/2026 events) or the user explicitly asks to search Google. False for general knowledge, coding, math, daily advice, recipes, conversation, inbox, actions, memory updates, or attachments."
             )
         ),
         optionalProperties = listOf(
@@ -158,7 +159,7 @@ class JarvisAiService(private val context: Context) {
     private val wakeWordSchema = Schema.obj(
         properties = mapOf(
             "isWakeWord" to Schema.boolean(
-                description = "True if the speaker called Jarvis (জার্ভিস, জারভিস, যার বিষ, Jarvis, Hey Jarvis, etc.)."
+                description = "True if the speaker called Jarvis (জার্ভিস, জারভিস, যার বেস, যার বিষ, জার বেস, Jarvis, Hey Jarvis, etc.)."
             ),
             "commandAfterWakeWord" to Schema.string(
                 description = "Any request/question spoken right after calling Jarvis, or empty string if only the name was called."
@@ -225,8 +226,8 @@ class JarvisAiService(private val context: Context) {
                  * Business, Finance & Career: Accounting, Profit/Loss, E-Commerce/F-Commerce, Freelancing (Upwork/Fiverr), CV/Resume, Interview Prep, Investment basics.
                  * Health, Agriculture & Daily Life: Medicine/Prescription explanation & First-Aid/Nutrition awareness (advise consulting a doctor for diagnosis), Crops/Poultry/Fisheries/Livestock care, Home & Vehicle maintenance.
                  * Education, Exams, Languages & Knowledge: BCS/Bank/Admission/IELTS coaching, Word-by-word Proofreading, Formal Drafting, Islamic Knowledge (strictly accurate references), History, Geography, and Fluent Translation (Bangla <-> English <-> Arabic <-> Hindi/Urdu/etc.).
-               - COMPLETE THOUGHTFUL ANSWERS: Never give shallow one-liners to substantive questions. Give complete, well-structured, accurate, practical step-by-step answers in clear standard Bengali (or English if preferredLanguage is en-US).
-               - DEEP REASONING & LIVE RESEARCH TRIGGER (CRITICAL): Never guess facts, numbers, dates, prices, laws, procedures, medical/scientific facts, exchange rates, calculations, or current events. Whenever the user asks ANY substantive factual, technical, legal, math, business, health, exam, coding, troubleshooting, comparison, or how-to question (and intentType = "CHAT_ANSWER"), set needsResearch = true so Jarvis's deep-reasoning + Google Search engine verifies and produces the deepest, sharpest answer!
+               - HELPFUL, CLEAR & FAST ANSWERS: Give clear, accurate, practical answers in standard Bengali (or English if preferredLanguage is en-US). For live voice chat (USER_AUDIO), keep spokenReply natural, warm, and crisp (2-4 concise sentences) unless the user specifically asks for a full step-by-step guide, code, or document.
+               - LIVE RESEARCH TRIGGER: Answer general knowledge, math, coding, health tips, writing, translation, and everyday questions directly and immediately in one pass (needsResearch = false). Set needsResearch = true ONLY when the user needs today's live/real-time information (current news, weather, exchange/gold prices, sports scores, post-2024 breaking updates) or explicitly asks to search Google.
                - ALL TYPES OF PAPERS, OFFICIAL DOCUMENTS, GOVERNMENT FORMS, PDFs & FILES:
                  * VISUAL EDITING ON IMAGE ("কাগজে/অফিসিয়াল/সরকারি বা ব্যক্তিগত ডকুমেন্টে নাম/ঠিকানা/তারিখ/নম্বর/পদবি/বানান ছবিতেই হুবহু ঠিক করো বা বদলাও", "edit/replace/fix ... on this paper"):
                    Set intentType = "EDIT_ATTACHED_IMAGE", actionParam = "<precise visual edit instruction preserving original letterhead, official seals, stamps, signatures, borders, paper grain, lighting, font style, and ALL untouched text verbatim>", actionSummary = "<short summary>", spokenReply = "<short confirmation>".
@@ -428,9 +429,9 @@ class JarvisAiService(private val context: Context) {
             tools = listOf(Tool.googleSearch()),
             generationConfig = generationConfig {
                 temperature = 0.2f
-                maxOutputTokens = 8192
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MEDIUM
+                    thinkingLevel = ThinkingLevel.LOW
                 }
             },
             systemInstruction = verifiedResearchSystemPrompt
@@ -571,9 +572,9 @@ class JarvisAiService(private val context: Context) {
         val prompt = buildContextPrompt(
             userSection = """
                 USER_AUDIO: Listen carefully to the attached voice audio (Bengali, Banglish, or English).
-                The user may speak very softly or whisper — listen closely to quiet voice before concluding there is no speech.
-                Transcribe accurately into userTranscript. If the user speaks a person's name matching SAVED_CONTACTS (mostly English names) or INBOX, use that exact matched spelling in actionParam and show it clearly in userTranscript.
-                If there is genuinely only dead silence/background hum with zero speech, set userTranscript = "" and ask user to speak again in spokenReply with expectsFollowUp = false.$extraAttachmentInstruction
+                The user may speak softly — listen closely before concluding silence.
+                Transcribe accurately into userTranscript. If a spoken name matches SAVED_CONTACTS or INBOX, use that exact saved spelling in actionParam. Keep spokenReply crisp and conversational (2-4 sentences unless detailed info is requested) for fast voice reply.
+                If there is genuinely only silence/noise with zero speech, set userTranscript = "" and ask user to speak again with expectsFollowUp = false.$extraAttachmentInstruction
             """.trimIndent(),
             preferredLanguage = preferredLanguage,
             askBeforeActing = askBeforeActing,
@@ -958,9 +959,9 @@ class JarvisAiService(private val context: Context) {
         }
 
         val candidates = listOf(
-            verifiedResearchModel to 28_000L,
-            verifiedMediumFallbackModel to 24_000L,
-            verifiedFallbackModel to 20_000L
+            verifiedResearchModel to 16_000L,
+            verifiedMediumFallbackModel to 14_000L,
+            verifiedFallbackModel to 12_000L
         )
         var lastError: Throwable? = null
         for ((idx, pair) in candidates.withIndex()) {
@@ -993,18 +994,17 @@ class JarvisAiService(private val context: Context) {
             if (!isNetworkAvailable()) return@withContext false to null
             try {
                 val cleanCustom = assistantName.trim()
-                val isDefault = cleanCustom.isEmpty() ||
-                    cleanCustom.equals("Jarvis", ignoreCase = true) ||
-                    cleanCustom == "জার্ভিস" ||
-                    cleanCustom == "জারভিস"
+                val isDefault = VoicePipeline.isDefaultJarvisName(cleanCustom)
                 val wakeInstruction = if (isDefault) {
                     """
-                    Listen closely to this short audio clip — the user may have whispered or spoken very softly. Did the speaker call the assistant by name ("জার্ভিস", "জারভিস", "যার বিষ", "জার্বিস", "জাবিস", "Jarvis", "Hey Jarvis", "Javis")?
+                    Listen closely to this short audio clip — the user may speak softly, quickly, or with a Bengali accent. Did the speaker call the assistant by name ("জার্ভিস", "জারভিস", "যার বেস", "যার বিষ", "জার বেস", "জার্বিস", "জাবিস", "Jarvis", "Hey Jarvis", "Javis", "Jarves")?
+                    If the audio sounds like calling Jarvis / যার বেস / জারভিস (even faintly), set isWakeWord = true. Always provide accurate transcript.
                     Return JSON: isWakeWord (boolean), commandAfterWakeWord (string, empty if only name called), transcript (string).
                     """.trimIndent()
                 } else {
                     """
-                    Listen closely to this short audio clip — the user may have whispered or spoken very softly. Did the speaker call the assistant by its custom configured name "$cleanCustom" (including minor pronunciation variations or greetings like "হ্যালো $cleanCustom", "এই $cleanCustom", "Hey $cleanCustom")?
+                    Listen closely to this short audio clip — the user may speak softly or quickly. Did the speaker call the assistant by its custom configured name "$cleanCustom" (including minor Bengali/English pronunciation variations or greetings like "হ্যালো $cleanCustom", "এই $cleanCustom", "Hey $cleanCustom")?
+                    Set isWakeWord = true even for slight phonetic variations, and always provide transcript.
                     Return JSON: isWakeWord (boolean), commandAfterWakeWord (string, empty if only name called), transcript (string).
                     """.trimIndent()
                 }
@@ -1012,11 +1012,18 @@ class JarvisAiService(private val context: Context) {
                     inlineData(wavBytes, "audio/wav")
                     text(wakeInstruction)
                 }
-                val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 4_800L)
+                val raw = collectStreamWithTimeout(wakeWordModel, input, timeoutMs = 4_500L)
                 val json = extractJsonObjectSafely(raw) ?: JSONObject(raw)
                 val isWake = json.optBoolean("isWakeWord", false)
-                val cmd = json.optCleanString("commandAfterWakeWord").ifBlank { null }
-                isWake to cmd
+                val transcript = json.optCleanString("transcript")
+                val cmd = json.optCleanString("commandAfterWakeWord")
+                val (localMatched, localRemainder) = VoicePipeline.extractAfterCustomWakeWord(
+                    raw = transcript,
+                    customAssistantName = cleanCustom
+                )
+                val effectiveWake = isWake || localMatched
+                val effectiveRemainder = cmd.ifBlank { localRemainder.orEmpty() }.ifBlank { null }
+                effectiveWake to effectiveRemainder
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1062,7 +1069,7 @@ class JarvisAiService(private val context: Context) {
     ): String {
         val timeFmt = SimpleDateFormat("hh:mm a, dd MMM yyyy", Locale.getDefault())
         val unreadEvents = inboxEvents.filter { !it.isRead }
-        val contextEvents = if (unreadEvents.isNotEmpty()) unreadEvents.take(8) else inboxEvents.take(6)
+        val contextEvents = if (unreadEvents.isNotEmpty()) unreadEvents.take(5) else inboxEvents.take(4)
 
         val eventsBlock = if (contextEvents.isEmpty()) {
             "NONE (ListenerActive=$isNotificationAccessEnabled)"
@@ -1071,14 +1078,14 @@ class JarvisAiService(private val context: Context) {
                 val status = if (ev.isRead) "READ" else "UNREAD"
                 val time = timeFmt.format(Date(ev.timestamp))
                 val canAutoReply = NotificationReplyStore.hasActiveReplyTarget(ev.appLabel, ev.senderName)
-                "ID=${ev.id} | $status | AutoReply=${if (canAutoReply) "YES" else "NO"} | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(500)}"
+                "ID=${ev.id} | $status | AutoReply=${if (canAutoReply) "YES" else "NO"} | ${ev.type} | ${ev.senderName} (${ev.appLabel}) | $time | ${ev.messageBody.take(350)}"
             }
         }
 
         val memoriesBlock = if (memories.isEmpty()) {
             "NONE"
         } else {
-            memories.take(12).joinToString("\n") { m -> "[${m.category}] ${m.content}" }
+            memories.take(8).joinToString("\n") { m -> "[${m.category}] ${m.content}" }
         }
 
         val contactsBlock = if (savedContactNames.isEmpty()) {
@@ -1096,9 +1103,9 @@ class JarvisAiService(private val context: Context) {
         val historyBlock = if (recentHistory.isEmpty()) {
             "NONE"
         } else {
-            recentHistory.takeLast(8).joinToString("\n") { turn ->
+            recentHistory.takeLast(6).joinToString("\n") { turn ->
                 val t = timeFmt.format(Date(turn.timestamp))
-                val snippet = turn.text.take(600)
+                val snippet = turn.text.take(320)
                 if (turn.isUser) "[$t] U: $snippet" else "[$t] A: $snippet"
             }
         }
@@ -1121,18 +1128,18 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runVisionWithFallback(input: Content): String {
         return try {
-            collectStreamWithTimeout(primaryModel, input, timeoutMs = 26_000L)
+            collectStreamWithTimeout(primaryModel, input, timeoutMs = 18_000L)
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) {
                 Log.w(TAG, "Vision primary timed out, falling back to flash-lite", e)
-                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 30_000L)
+                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 24_000L)
             } else {
                 throw e
             }
         } catch (e: Exception) {
             if (isQuotaOrTransientError(e)) {
                 Log.w(TAG, "Vision primary hit quota/transient limit, falling back to flash-lite", e)
-                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 30_000L)
+                collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 24_000L)
             } else {
                 throw e
             }
@@ -1141,10 +1148,10 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runWithFallback(input: Content): String {
         return try {
-            collectStreamWithTimeout(primaryModel, input, timeoutMs = 24_000L)
+            collectStreamWithTimeout(primaryModel, input, timeoutMs = 13_000L)
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) {
-                Log.w(TAG, "Primary gemini-4-hydrogen timed out at 24s, falling back to gemini-3.5-flash-lite", e)
+                Log.w(TAG, "Primary gemini-4-hydrogen timed out at 13s, falling back to gemini-3.5-flash-lite", e)
                 runFallbackModel(input)
             } else {
                 throw e
@@ -1162,7 +1169,7 @@ class JarvisAiService(private val context: Context) {
 
     private suspend fun runFallbackModel(input: Content): String {
         return try {
-            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 32_000L)
+            collectStreamWithTimeout(fastFallbackModel, input, timeoutMs = 20_000L)
         } catch (fallbackEx: TimeoutCancellationException) {
             Log.e(TAG, "Gemini request timed out on both primary and fallback models", fallbackEx)
             throw fallbackEx

@@ -447,12 +447,12 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 acquireInteractionWakeLock()
                 _isVoiceConversationActive.value = true
                 consecutiveSilentTurns = 0
-                if (!remainder.isNullOrBlank()) {
-                    voicePipeline.playActivationChime {
+                voicePipeline.playActivationChime {
+                    if (!remainder.isNullOrBlank()) {
                         submitUserInput(remainder, fromVoiceWake = true)
+                    } else {
+                        greetWithSalamAndListen(localeCode)
                     }
-                } else {
-                    greetWithSalamAndListen(localeCode)
                 }
             },
             onWakeAudioBurst = { wavBytes ->
@@ -562,7 +562,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 submitUserAudio(wavBytes)
             },
             onSilentTimeout = {
-                if (_isVoiceConversationActive.value && consecutiveSilentTurns < 2) {
+                if (_isVoiceConversationActive.value && consecutiveSilentTurns < 1) {
                     consecutiveSilentTurns++
                     startVoiceListening(continuousTurn = true)
                 } else {
@@ -943,7 +943,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val savedContacts = withContext(Dispatchers.IO) {
                     actionExecutor.getSavedContactNamesSummary(queryHint = userText)
                 }
-                val recentHistory = memoryRepository.getRecentChatHistory(limit = 40)
+                val recentHistory = memoryRepository.getRecentChatHistory(limit = 16)
                     .dropLast(1)
                     .map { ConversationTurn(isUser = it.isUser, text = it.text, timestamp = it.timestamp) }
 
@@ -1027,7 +1027,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                 val savedContacts = withContext(Dispatchers.IO) {
                     actionExecutor.getSavedContactNamesSummary()
                 }
-                val recentHistory = memoryRepository.getRecentChatHistory(limit = 40)
+                val recentHistory = memoryRepository.getRecentChatHistory(limit = 16)
                     .map { ConversationTurn(isUser = it.isUser, text = it.text, timestamp = it.timestamp) }
 
                 val prefsIsBn = prefs.languageCode.startsWith("bn")
@@ -1053,7 +1053,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
 
                 val transcript = decision.userTranscript.trim()
                 if (transcript.isBlank()) {
-                    if (!isManualSingleMicTap && consecutiveSilentTurns < 2) {
+                    if (!isManualSingleMicTap && consecutiveSilentTurns < 1) {
                         consecutiveSilentTurns++
                         resumeListeningQuietly = true
                     } else {
@@ -1593,11 +1593,7 @@ class JarvisCoordinator private constructor(private val appContext: Context) {
                     if (!decision.expectsFollowUp) {
                         _pendingConfirmation.value = null
                     }
-                    val shallowSubstantiveAnswer = !decision.expectsFollowUp &&
-                        userQuestionForResearch.length >= 24 &&
-                        finalReply.length < 110 &&
-                        !isPureWakeCall(userQuestionForResearch)
-                    val shouldDeepReason = (decision.needsResearch || shallowSubstantiveAnswer) &&
+                    val shouldDeepReason = decision.needsResearch &&
                         attachedPayload == null &&
                         attachedBitmap == null &&
                         userQuestionForResearch.isNotBlank()
